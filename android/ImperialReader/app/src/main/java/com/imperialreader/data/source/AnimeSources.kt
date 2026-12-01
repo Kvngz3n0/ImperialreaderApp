@@ -67,6 +67,24 @@ internal fun findStreamUrl(text: String): String? {
     return all.firstOrNull { it.contains(".m3u8", ignoreCase = true) } ?: all.firstOrNull()
 }
 
+internal fun parseMegaPlaySubtitles(body: String): List<SubtitleTrack> {
+    val tracks = JSONObject(body).optJSONArray("tracks")
+        ?: throw IOException("The player returned no subtitle metadata")
+    return (0 until tracks.length()).mapNotNull { index ->
+        val track = tracks.optJSONObject(index) ?: return@mapNotNull null
+        if (track.optString("kind").lowercase() !in setOf("captions", "subtitles")) return@mapNotNull null
+        val url = track.optString("file")
+        val uri = runCatching { URI(url) }.getOrNull() ?: return@mapNotNull null
+        if (uri.scheme != "https" || uri.host.isNullOrBlank() ||
+            !uri.path.orEmpty().endsWith(".vtt", ignoreCase = true)) return@mapNotNull null
+        val label = track.optString("label").ifBlank { "Subtitle ${index + 1}" }
+        val language = track.optString("srclang").ifBlank {
+            if (label.equals("English", ignoreCase = true)) "en" else ""
+        }.ifBlank { null }
+        SubtitleTrack(url, label, language)
+    }.distinctBy { it.url }
+}
+
 private fun formatNumber(n: Float): String = if (n % 1f == 0f) n.toInt().toString() else n.toString()
 
 abstract class AnimeHttpSource : HttpSource() {
@@ -152,13 +170,26 @@ abstract class AnimeHttpSource : HttpSource() {
         val path = url.substringBefore('?').substringBefore('#').lowercase()
         if (path.endsWith(".m3u8") || path.endsWith(".mp4")) return pages
         val ref = pages.headers["Referer"] ?: referer
-        return try {
+        val subtitles = megaPlaySubtitles(url, ref)
+        val resolved = try {
             resolveEmbed(url, ref)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             WebViewStream.load(url, ref)?.stream ?: throw e
         }
+        return resolved.copy(subtitles = (pages.subtitles + resolved.subtitles + subtitles).distinctBy { it.url })
+    }
+
+    protected suspend fun megaPlaySubtitles(embed: String, referer: String): List<SubtitleTrack> {
+        val uri = URI(embed)
+        if (uri.scheme != "https" || uri.host != "megaplay.buzz") return emptyList()
+        val doc = Jsoup.parse(getString(embed, mapOf("Referer" to referer)), embed)
+        val id = doc.selectFirst("#megaplay-player[data-id]")?.attr("data-id")
+            ?.takeIf { it.matches(Regex("""\d+""")) }
+            ?: throw IOException("The player did not provide its episode ID")
+        val url = "https://megaplay.buzz/stream/getSources?id=$id&platform=OTHER&st=other"
+        return parseMegaPlaySubtitles(getString(url, mapOf("Referer" to embed)))
     }
 
     protected fun originOf(url: String): String =
@@ -299,7 +330,7 @@ internal fun parseAnimePaheServers(body: String, baseUrl: String): List<AnimePah
 }
 
 /** AnimePahe episode releases and playback servers use the site's live JSON endpoints. */
-class AnimePaheTvSource : AnimeHttpSource() {
+open class AnimePaheTvSource : AnimeHttpSource() {
     override val id = "animepahetv_to"
     override val name = "AnimePahe"
     override val baseUrl = "https://animepahetv.to"

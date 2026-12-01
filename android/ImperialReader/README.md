@@ -2,7 +2,7 @@
 
 Imperial Reader is an Android reader for manga, manhwa, comics, EPUBs, and web novels, with support for anime and other media. It combines online sources and book catalogs with a local library, downloads, reading history, and backups.
 
-The current release is **V18** (version code 29), with Android 8.0 / API 26 as the minimum supported version. [Download the APK and matching source ZIP](https://github.com/Kvngz3n0/ImperialreaderApp/releases/tag/V9). This maintenance rebuild includes theme settings in backup/restore, a persistent retryable download queue, HLS subtitle sidecars, and refreshed MangaHot, MangaTown, ManhwaHub, Wattpad, and E-Hentai handling. It uses a new debug signing certificate and cannot update the previous V18 installation. Uninstall the previous app before installing this APK; uninstalling can erase app data. Keep the new debug keystore for future updates. The repository's `main` branch currently contains older V15 code; the release source ZIP contains the actual V18 build source.
+The [V19 maintenance build](https://github.com/Kvngz3n0/ImperialreaderApp/releases/tag/V19) (version code 35) supports Android 8.0 / API 26 and later. It adds reversible chapter swipes, moves download-file deletion off the UI thread, fixes chapter pagination for ManhwaHub and MangaHot and reader-page pagination for MangaTown, and adds MegaPlay caption downloads. Build 35 protects chapter read and bookmark state during refresh, and opens an actions menu when a downloaded chapter is swiped; device verification is still needed. Other reported issues remain unresolved. Previously downloaded episodes are not automatically updated: delete the affected episode download and download it again as Sub to fetch available captions. Offline playback has not yet been verified on a device. It uses a different debug signing certificate from [V18](https://github.com/Kvngz3n0/ImperialreaderApp/releases/tag/V9) and cannot update it in place. Back up your data before uninstalling V18; uninstalling can erase app data and private downloads. The build 35 source ZIP contains the exact build source.
 
 ## Current features
 
@@ -29,6 +29,7 @@ The current release is **V18** (version code 29), with Android 8.0 / API 26 as t
 - Read comics in left-to-right, right-to-left, or vertical/webtoon modes. The image reader supports double-tap zoom, page seeking, chapter navigation, reader progress, and optional screen-edge or volume-key controls.
 - WEBTOON audio is played when an episode provides a supported audio URL; episodes without audio continue as image chapters.
 - Direct MP4 pages use native playback controls. Chapter downloads preserve MP4 files as video instead of renaming them as images.
+- Web-based anime players provide a Reload control. MegaPlay caption tracks are included in supported offline downloads when provided by the server.
 - Download chapters for offline reading. The queue supports pause/resume and exposes progress in **More**.
 - Read EPUBs with section navigation, saved progress, a contents list, adjustable text size, light/dark/sepia themes, and text-to-speech. Web-novel chapters can be packaged as EPUBs.
 - Read local PDFs with saved page progress.

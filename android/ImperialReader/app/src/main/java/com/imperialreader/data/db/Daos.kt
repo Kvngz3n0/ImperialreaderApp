@@ -96,8 +96,14 @@ interface ChapterDao {
     @Update
     suspend fun updateAll(chapters: List<ChapterEntity>)
 
+    @Update(entity = ChapterEntity::class)
+    suspend fun updateMetadata(chapters: List<ChapterMetadataUpdate>)
+
     @Query("UPDATE chapters SET read = :read WHERE id IN (:ids)")
     suspend fun setRead(ids: List<Long>, read: Boolean)
+
+    @Query("UPDATE chapters SET read = NOT read WHERE id = :id")
+    suspend fun toggleRead(id: Long): Int
 
     @Query("UPDATE chapters SET read = :read WHERE mangaId = :mangaId")
     suspend fun setReadForManga(mangaId: Long, read: Boolean)
@@ -113,6 +119,9 @@ interface ChapterDao {
 
     @Query("UPDATE chapters SET bookmark = :bookmark WHERE id = :id")
     suspend fun setBookmark(id: Long, bookmark: Boolean)
+
+    @Query("UPDATE chapters SET bookmark = NOT bookmark WHERE id = :id")
+    suspend fun toggleBookmark(id: Long): Int
 
     @Query("UPDATE chapters SET lastPageRead = :page, read = :read WHERE id = :id")
     suspend fun saveProgress(id: Long, page: Int, read: Boolean)
@@ -144,20 +153,27 @@ interface HistoryDao {
     suspend fun upsert(history: HistoryEntity)
 
     @Query(
-        "SELECT h.lastRead AS lastRead, c.id AS chapterId, c.name AS chapterName, " +
+        "WITH latest AS (SELECT c.mangaId, MAX(h.lastRead) AS lastRead " +
+            "FROM history h JOIN chapters c ON c.id = h.chapterId GROUP BY c.mangaId), " +
+            "latest_ids AS (SELECT MAX(h.id) AS id FROM latest l " +
+            "JOIN chapters c ON c.mangaId = l.mangaId " +
+            "JOIN history h ON h.chapterId = c.id AND h.lastRead = l.lastRead GROUP BY l.mangaId) " +
+            "SELECT h.lastRead AS lastRead, c.id AS chapterId, c.name AS chapterName, " +
             "c.chapterNumber AS chapterNumber, m.id AS mangaId, m.title AS mangaTitle, " +
             "COALESCE(m.customCoverUri, m.coverUrl) AS mangaCover, m.source AS mangaSource " +
-            "FROM history h JOIN chapters c ON c.id = h.chapterId JOIN manga m ON m.id = c.mangaId " +
-            "WHERE h.id = (SELECT h2.id FROM history h2 JOIN chapters c2 ON c2.id = h2.chapterId " +
-            "WHERE c2.mangaId = m.id ORDER BY h2.lastRead DESC, h2.id DESC LIMIT 1) " +
+            "FROM latest_ids l JOIN history h ON h.id = l.id " +
+            "JOIN chapters c ON c.id = h.chapterId JOIN manga m ON m.id = c.mangaId " +
             "ORDER BY h.lastRead DESC LIMIT 300"
     )
     fun observe(): Flow<List<HistoryItem>>
 
     @Query(
-        "SELECT h.* FROM history h JOIN chapters c ON c.id = h.chapterId WHERE h.id = " +
-            "(SELECT h2.id FROM history h2 JOIN chapters c2 ON c2.id = h2.chapterId " +
-            "WHERE c2.mangaId = c.mangaId ORDER BY h2.lastRead DESC, h2.id DESC LIMIT 1)"
+        "WITH latest AS (SELECT c.mangaId, MAX(h.lastRead) AS lastRead " +
+            "FROM history h JOIN chapters c ON c.id = h.chapterId GROUP BY c.mangaId), " +
+            "latest_ids AS (SELECT MAX(h.id) AS id FROM latest l " +
+            "JOIN chapters c ON c.mangaId = l.mangaId " +
+            "JOIN history h ON h.chapterId = c.id AND h.lastRead = l.lastRead GROUP BY l.mangaId) " +
+            "SELECT h.* FROM latest_ids l JOIN history h ON h.id = l.id"
     )
     suspend fun all(): List<HistoryEntity>
 

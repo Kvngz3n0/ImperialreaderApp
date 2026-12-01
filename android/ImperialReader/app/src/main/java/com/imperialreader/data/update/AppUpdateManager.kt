@@ -191,8 +191,8 @@ class AppUpdateManager(context: Context) {
         const val RELEASE_API_URL =
             "https://api.github.com/repos/Kvngz3n0/ImperialreaderApp/releases/tags/V9"
         const val FALLBACK_APK_URL =
-            "https://github.com/Kvngz3n0/ImperialreaderApp/releases/download/V9/ImperialReader-V18-latest.apk"
-        const val FALLBACK_APK_NAME = "ImperialReader-V18-latest.apk"
+            "https://github.com/Kvngz3n0/ImperialreaderApp/releases/download/V9/ImperialReader-V19-latest.apk"
+        const val FALLBACK_APK_NAME = "ImperialReader-V19-latest.apk"
         const val UPDATE_DIRECTORY = "app-updates"
         const val UPDATE_FILE = "latest.apk"
         const val MAX_APK_SIZE_BYTES = 200L * 1024L * 1024L

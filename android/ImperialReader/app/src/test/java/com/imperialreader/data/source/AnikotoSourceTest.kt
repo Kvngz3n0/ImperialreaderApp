@@ -15,9 +15,9 @@ class AnikotoSourceTest {
             href="/watch/one-piece-odmau/ep-1">One Piece</a></div></div></div></div>
             <ul class="pagination"><li><a rel="next" href="?page=2">Next</a></li></ul>
         """
-        val page = AnikotoSource.parseCatalog(Jsoup.parse(html, "https://anikototv.to/most-viewed"))
-        assertEquals("https://anikototv.to/watch/one-piece-odmau", page.mangas.single().url)
-        assertEquals("https://anikototv.to/cover.jpg", page.mangas.single().thumbnailUrl)
+        val page = AnikotoSource.parseCatalog(Jsoup.parse(html, "https://anikototv.bz/most-viewed"))
+        assertEquals("https://anikototv.bz/watch/one-piece-odmau", page.mangas.single().url)
+        assertEquals("https://anikototv.bz/cover.jpg", page.mangas.single().thumbnailUrl)
         assertTrue(page.hasNextPage)
     }
 
@@ -31,6 +31,13 @@ class AnikotoSourceTest {
         val episodes = AnikotoSource.parseEpisodes(html, "https://anikototv.to/watch/one-piece-odmau")
         assertEquals(listOf("Episode 2 - A title", "Episode 1"), episodes.map { it.name })
         assertEquals("https://anikototv.to/watch/one-piece-odmau/ep-2", episodes.first().url)
+    }
+
+    @Test
+    fun acceptsPreviousDomainForSavedEntries() {
+        val html = """<a data-id="1" data-num="1" data-slug="1">Episode 1</a>"""
+        val episodes = AnikotoSource.parseEpisodes(html, "https://anikototv.to/watch/one-piece-odmau")
+        assertEquals("https://anikototv.to/watch/one-piece-odmau/ep-1", episodes.single().url)
     }
 
     @Test
@@ -49,5 +56,13 @@ class AnikotoSourceTest {
         assertEquals(listOf("SUB HD-1", "DUB HD-1"), servers.map { it.label })
         assertEquals(listOf(false, true), servers.map { it.dub })
         assertEquals(listOf("sub-link", "dub-link"), servers.map { it.linkId })
+    }
+
+    @Test
+    fun parsesCaptionTracksWithoutTreatingThumbnailsAsSubtitles() {
+        val tracks = parseMegaPlaySubtitles(
+            """{"tracks":[{"file":"https://cdn.example/english.vtt","label":"English","kind":"captions"},{"file":"https://cdn.example/thumbs.vtt","kind":"thumbnails"}]}"""
+        )
+        assertEquals(listOf(SubtitleTrack("https://cdn.example/english.vtt", "English", "en")), tracks)
     }
 }

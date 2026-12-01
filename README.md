@@ -2,7 +2,7 @@
 
 Imperial Reader is an Android app for discovering and reading manga, manhwa, manhua, comics, EPUB books, and web novels, as well as watching anime and other supported media. It brings online catalogs, downloaded chapters, and your own local files together in one library.
 
-The current release is [V18](https://github.com/Kvngz3n0/ImperialreaderApp/releases/tag/V9) (version code 29). This maintenance rebuild includes theme settings in backup/restore, a persistent retryable download queue, HLS subtitle sidecars, and refreshed MangaHot, MangaTown, ManhwaHub, Wattpad, and E-Hentai handling. It uses a new debug signing certificate and cannot update the previous V18 installation. Uninstall the previous app before installing this APK; uninstalling can erase app data. Keep the new debug keystore for future updates. The repository's `main` branch currently contains older V15 code; use the source ZIP attached to the release for the actual V18 build source.
+The [V19 maintenance build](https://github.com/Kvngz3n0/ImperialreaderApp/releases/tag/V19) (version code 35) adds reversible chapter swipes, moves download-file deletion off the UI thread, fixes chapter pagination for ManhwaHub and MangaHot and reader-page pagination for MangaTown, and adds MegaPlay caption downloads. Build 35 protects chapter read and bookmark state during refresh, and shows actions when a downloaded chapter is swiped; device verification is still needed. Previously downloaded episodes are not automatically updated: delete the affected episode download and download it again as Sub to fetch available captions. Offline playback has not yet been verified on a device. It does not fix all previously reported issues. It uses a different debug signing certificate from [V18](https://github.com/Kvngz3n0/ImperialreaderApp/releases/tag/V9) and cannot update it in place. Back up your data before uninstalling V18; uninstalling can erase app data and private downloads. The build 35 source ZIP contains the exact build source.
 
 > Online catalogs are third-party sites and services. Their availability, content, and site layouts can change; a source that stops working may need to be disabled or replaced.
 
@@ -40,7 +40,7 @@ PDFs open in a paged reader with page navigation and saved progress. You can als
 
 - Browse manga, manhwa, manhua, webcomics, and western comics from built-in sources.
 - MangaDot is available under **Sources**. Its chapter and reader requests may require solving a Cloudflare challenge in the in-app WebView.
-- MangaBall and Toonkotsu are experimental sources and may require a Cloudflare challenge. Toonkotsu's encrypted chapter images are not yet supported.
+- MangaBall and Toonkotsu are experimental sources and may require a Cloudflare challenge. Toonkotsu supports decoding its encrypted chapter images when the required metadata is available.
 - Toonily (`https://toonily.com`) uses the app's Madara engine and Cloudflare solver; it is listed with the webtoon, manhwa, and manhua sources.
 - Browse online EPUB and web-novel catalogs, including Project Gutenberg, Internet Archive, Royal Road, NovelArrow, Witch Cult Translations, Baka-Tsuki, and Cyrisia. Cyrisia lists non-mature web novels; Baka-Tsuki projects without detected chapters are omitted.
 - Browse anime and other supported media under **Media**. Anime entries list episodes; some media sources organize posts under creators and provide a **General** gallery for individual posts.
@@ -71,7 +71,8 @@ PDFs open in a paged reader with page navigation and saved progress. You can als
 - Use double-tap zoom in the image reader. Direct video pages have playback controls, including seeking and speed, where supported.
 - The **General** gallery on supported sources identifies photos and videos where possible and lets you save available media. A gallery search displays individual posts; searches in creator-oriented tabs find creators.
 - Watch anime with episode navigation, server selection, and SUB/DUB selection where available. Some sources use their website's player; downloadable episodes require a direct playable stream.
-- Bookmark chapters, mark chapters read or unread, and see reading history. Incognito mode disables reading-history entries.
+- Web-based anime players have a **Reload** control to recover from an unwanted page or stalled player without leaving the episode. Captions exposed by MegaPlay are included in supported offline downloads; availability depends on the selected server.
+- Bookmark chapters, mark chapters read or unread, and see reading history. Swipe left on an undownloaded chapter to toggle its bookmark, or right to toggle its read state. Swiping a downloaded chapter opens actions for read/unread, bookmarking, or deleting its download. Incognito mode disables reading-history entries.
 - Queue chapter downloads, follow the queue in **More**, and read downloaded chapters offline.
 - Browse and read EPUBs and web novels, seek between EPUB sections, resume saved chapter/page progress, adjust text size and theme, and listen with device text-to-speech.
 - Optionally show only downloaded titles in the library.
@@ -131,6 +132,8 @@ gradle assembleDebug
 The APK is written to `android/ImperialReader/app/build/outputs/apk/debug/`. A GitHub Actions workflow also builds a debug APK when Android project files are pushed to `main` or `master`, or when manually dispatched; the uploaded workflow artifact is retained for 14 days.
 
 To build a release APK, run `gradle assembleRelease` from `android/ImperialReader`. Without a configured signing key, Gradle produces an unsigned release APK.
+
+The in-app updater checks APK assets on the V9 release, choosing the most recently created one; its rate-limit fallback uses `ImperialReader-V19-latest.apk` there. For each future update, publish a higher version code signed by the same V19 key and replace that fallback asset as well. A different signing key cannot update existing installations.
 
 ## Repository layout
 

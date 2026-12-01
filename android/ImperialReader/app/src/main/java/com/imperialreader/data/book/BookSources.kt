@@ -126,16 +126,17 @@ internal suspend fun fetchHtml(url: String): String = withContext(Dispatchers.IO
     val request = Request.Builder().url(url).build()
     App.instance.network.client.await(request).use { resp ->
         val html = resp.body?.string().orEmpty()
-        val cloudflare = resp.header("cf-mitigated")?.equals("challenge", ignoreCase = true) == true ||
-            (resp.code in setOf(403, 503) &&
-                (resp.header("Server")?.contains("cloudflare", true) == true || resp.header("cf-ray") != null)) ||
-            html.contains("<title>Just a moment", ignoreCase = true)
+        val cloudflare = isNovelChallenge(resp, html)
         if (cloudflare) throw CloudflareException(url)
         if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
         if (html.isBlank()) throw IOException("The source returned an empty response")
         html
     }
 }
+
+internal fun isNovelChallenge(response: okhttp3.Response, html: String): Boolean =
+    com.imperialreader.data.network.CloudflareInterceptor.isCloudflareChallenge(response) ||
+        html.contains("<title>Just a moment", ignoreCase = true)
 
 internal suspend fun fetchText(url: String): String = withContext(Dispatchers.IO) {
     val request = Request.Builder().url(url).header("Accept", "application/json").build()

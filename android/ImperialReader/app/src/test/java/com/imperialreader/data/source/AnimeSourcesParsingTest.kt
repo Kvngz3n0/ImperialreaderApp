@@ -1,9 +1,11 @@
 package com.imperialreader.data.source
 
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 class AnimeSourcesParsingTest {
     private val baseUrl = "https://animepahetv.to"
@@ -61,5 +63,30 @@ class AnimeSourcesParsingTest {
         assertEquals("Sub-Megaplay", servers.single().name)
         assertFalse(servers.single().dub)
         assertEquals("https://megaplay.buzz/stream/s-2/849818/sub", servers.single().url)
+    }
+
+    @Test
+    fun animePaheDownloadRetainsMegaPlayCaptionTracks() = runBlocking {
+        val episode = SChapter("$baseUrl/play/$animeId/release-session", "Episode 1")
+        val embed = "https://megaplay.buzz/stream/s-2/849818/sub"
+        val source = object : AnimePaheTvSource() {
+            override suspend fun getString(url: String, headers: Map<String, String>): String = when {
+                url == "$baseUrl/anime/get-servers/release-session" ->
+                    """{"status":"success","servers":[{"name":"Sub-Megaplay","resolution":"Multi","url":"$embed"}]}"""
+                url == embed -> {
+                    assertEquals(episode.url, headers["Referer"])
+                    """<div id="megaplay-player" data-id="12345"></div><script>var stream = "https://cdn.example/video.m3u8";</script>"""
+                }
+                url == "https://megaplay.buzz/stream/getSources?id=12345&platform=OTHER&st=other" -> {
+                    assertEquals(embed, headers["Referer"])
+                    """{"tracks":[{"file":"https://cdn.example/en.vtt","label":"English","kind":"captions"},{"file":"https://cdn.example/preview.vtt","kind":"thumbnails"}]}"""
+                }
+                else -> throw IOException("Unexpected request: $url")
+            }
+        }
+
+        val pages = source.resolveDownload(episode, dub = false)!!
+        assertEquals(listOf("https://cdn.example/video.m3u8"), pages.urls)
+        assertEquals(listOf(SubtitleTrack("https://cdn.example/en.vtt", "English", "en")), pages.subtitles)
     }
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import androidx.room.withTransaction
 import com.imperialreader.data.db.ChapterEntity
+import com.imperialreader.data.db.ChapterMetadataUpdate
 import com.imperialreader.data.db.HistoryEntity
 import com.imperialreader.data.db.LOCAL_SOURCE_ID
 import com.imperialreader.data.db.MangaEntity
@@ -214,7 +215,7 @@ class MangaRepository(private val ctx: Context) {
         val firstSync = existing.isEmpty()
         val now = System.currentTimeMillis()
         val toInsert = mutableListOf<ChapterEntity>()
-        val toUpdate = mutableListOf<ChapterEntity>()
+        val toUpdate = mutableListOf<ChapterMetadataUpdate>()
         list.distinctBy { it.url }.forEachIndexed { index, c ->
             val number = if (c.chapterNumber >= 0f) c.chapterNumber else parseChapterNumber(c.name)
             val old = byUrl[c.url]
@@ -229,7 +230,8 @@ class MangaRepository(private val ctx: Context) {
                 )
             } else {
                 toUpdate.add(
-                    old.copy(
+                    ChapterMetadataUpdate(
+                        id = old.id,
                         sourceOrder = index,
                         name = c.name,
                         dateUpload = c.dateUpload,
@@ -240,7 +242,7 @@ class MangaRepository(private val ctx: Context) {
             }
         }
         if (toInsert.isNotEmpty()) dao.insertAll(toInsert)
-        if (toUpdate.isNotEmpty()) dao.updateAll(toUpdate)
+        if (toUpdate.isNotEmpty()) dao.updateMetadata(toUpdate)
         if (list.isNotEmpty() && db.mangaDao().getById(mangaId)?.source == LOCAL_SOURCE_ID) {
             dao.deleteMissingForManga(mangaId, list.map { it.url }.distinct())
         }
