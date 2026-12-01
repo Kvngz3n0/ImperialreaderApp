@@ -49,12 +49,12 @@ class MangaMigrationManager(private val repo: MangaRepository) {
             if (combinedMembers != null) {
                 repo.getOrCreateCombined(from.title, combinedMembers, target.thumbnailUrl)
             } else {
-                repo.getOrCreate(targetSourceId, target)
+                repo.getOrCreate(targetSourceId, target, preserveDownloadPaths = true)
             }
         }
 
         if (preparedTarget == null) {
-            repo.refresh(destination)
+            repo.refresh(destination, preserveDownloadPaths = true)
         }
         val refreshed = dao.getById(destination.id)
             ?: throw IllegalStateException("Migrated entry disappeared")

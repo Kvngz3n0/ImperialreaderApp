@@ -30,6 +30,9 @@ import com.imperialreader.data.repo.MigrationMatcher
 import com.imperialreader.data.repo.MigrationChapterMatcher
 import com.imperialreader.data.repo.MigrationChapterLoader
 import com.imperialreader.data.repo.MigrationCleanup
+import com.imperialreader.data.repo.IncompleteMigrationException
+import com.imperialreader.data.repo.MigrationCleanupException
+import com.imperialreader.data.repo.MigrationDownloads
 import com.imperialreader.data.source.CombinedSource
 import com.imperialreader.data.source.SManga
 import com.imperialreader.data.source.Source
@@ -70,6 +73,7 @@ class MassMigrationActivity : com.imperialreader.ui.theme.ThemedAppCompatActivit
         var status: String = "Choose a destination source",
         var active: Boolean = true,
         var migrated: Boolean = false,
+        var pendingDestinationId: Long? = null,
         var statusView: TextView? = null,
         var candidateView: TextView? = null,
         var chapterReviewView: TextView? = null,
@@ -438,6 +442,7 @@ class MassMigrationActivity : com.imperialreader.ui.theme.ThemedAppCompatActivit
                     "${it.second} · ${it.first}" == text.toString()
                 }?.first
                 entry.candidate = null
+                entry.pendingDestinationId = null
                 entry.chapterComparison = null
                 entry.migrated = false
                 entry.status = "Source selected · search and review a match"
@@ -524,6 +529,7 @@ class MassMigrationActivity : com.imperialreader.ui.theme.ThemedAppCompatActivit
                         .setTitle("Review match")
                         .setItems(labels) { _, selected ->
                             entry.candidate = candidates[selected]
+                            entry.pendingDestinationId = null
                             entry.chapterComparison = null
                             entry.migrated = false
                             entry.status = "Match selected · review the title and chapter list"
@@ -562,18 +568,20 @@ class MassMigrationActivity : com.imperialreader.ui.theme.ThemedAppCompatActivit
         MaterialAlertDialogBuilder(this)
             .setTitle("Migrate ${matched.size} entries?")
             .setMessage(buildString {
-                append("Each selected match will be processed one at a time. After successful transfer, the original is removed and its unshared downloads are deleted. Originals are kept if progress or cleanup needs review. If cleanup is interrupted, some downloads may already be deleted; retry to finish cleanup.")
+                append("Each selected match will be processed one at a time. Originals are removed only after successful transfer. Originals are kept if progress or cleanup needs review.")
                 append(" Local EPUB migration is unavailable because its reading progress cannot be safely transferred.")
                 if (uncheckedChapterLists > 0) {
                     append("\n\n$uncheckedChapterLists manga chapter list(s) have not been compared. Use “Compare chapter lists” or “Review chapters” first if you want to verify them.")
                 }
             })
-            .setPositiveButton("Start") { _, _ -> runMigrations(matched) }
+            .setPositiveButton("Continue") { _, _ ->
+                showMigrationDownloadChoice(this) { downloads -> runMigrations(matched, downloads) }
+            }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
-    private fun runMigrations(matched: List<QueueEntry>) {
+    private fun runMigrations(matched: List<QueueEntry>, downloads: MigrationDownloads) {
         running = true
         migrateButton.isEnabled = false
         progress.visibility = View.VISIBLE
@@ -583,10 +591,24 @@ class MassMigrationActivity : com.imperialreader.ui.theme.ThemedAppCompatActivit
                 entry.status = "Migrating ${index + 1} of ${matched.size}…"
                 updateEntry(entry)
                 try {
-                    val result = when (val target = entry.candidate) {
+                    val cleanup = MigrationCleanup(app)
+                    val pending = entry.pendingDestinationId ?: when (val target = entry.candidate) {
+                        is Candidate.Manga -> cleanup.pendingDestination(entry.original, target.source.id, target.manga)
+                        is Candidate.Book -> cleanup.pendingDestination(
+                            entry.original, target.item.sourceId,
+                            SManga(url = target.item.id, title = target.item.title,
+                                author = target.item.author, artist = target.item.artist)
+                        )
+                        null -> null
+                    }
+                    val result = if (pending != null) {
+                        entry.pendingDestinationId = pending
+                        cleanup.retryCleanup(entry.original, pending, downloads)
+                        entry.candidate?.title ?: "destination"
+                    } else when (val target = entry.candidate) {
                         is Candidate.Manga -> {
                             val snapshot = chapterLoader.loadSnapshot(target.source, target.manga)
-                            val migrated = MigrationCleanup(app).migrateAndRemove(entry.original) {
+                            val migrated = cleanup.migrateAndRemove(entry.original, downloads) {
                                 val result = MangaMigrationManager(app.repo).migrate(
                                     from = entry.original,
                                     target = target.manga,
@@ -602,7 +624,7 @@ class MassMigrationActivity : com.imperialreader.ui.theme.ThemedAppCompatActivit
                         is Candidate.Book -> {
                             when (entry.kind) {
                                 Kind.WEB_NOVEL -> {
-                                    val migrated = MigrationCleanup(app).migrateAndRemove(entry.original) {
+                                    val migrated = cleanup.migrateAndRemove(entry.original, downloads) {
                                         val result = BookMigrationManager(app.repo).migrate(entry.original, target.item)
                                         result to result.manga.id
                                     }
@@ -618,11 +640,18 @@ class MassMigrationActivity : com.imperialreader.ui.theme.ThemedAppCompatActivit
                     }
                     entry.status = "Succeeded · $result"
                     entry.migrated = true
+                    entry.pendingDestinationId = null
                     completed++
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: MigrationCleanupException) {
+                    entry.pendingDestinationId = e.destinationId
+                    entry.status = "Incomplete: ${e.message} · retry cleanup"
+                } catch (e: IncompleteMigrationException) {
+                    entry.pendingDestinationId = null
+                    entry.status = "Incomplete: ${e.message} · review chapters and retry migration"
                 } catch (e: Exception) {
-                    entry.status = "Incomplete: ${e.message ?: "unknown error"} · original kept; destination may already be saved and some downloads deleted. Retry to finish."
+                    entry.status = "Incomplete: ${e.message ?: "unknown error"} · original kept; retry to finish."
                 }
                 progress.progress = index + 1
                 updateEntry(entry)

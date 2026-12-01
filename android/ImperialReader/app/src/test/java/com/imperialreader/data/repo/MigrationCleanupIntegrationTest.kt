@@ -78,7 +78,7 @@ class MigrationCleanupIntegrationTest {
         val new = chapter(target, downloaded = true)
         val oldFile = download(source, old)
         val newFile = download(target, new)
-        MigrationCleanup(app).migrateAndRemove(source) { Unit to target.id }
+        MigrationCleanup(app).migrateAndRemove(source, MigrationDownloads.DELETE) { Unit to target.id }
         assertFalse(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
         assertTrue(requireNotNull(app.db.mangaDao().getById(target.id)).favorite)
         assertFalse(oldFile.exists())
@@ -86,8 +86,161 @@ class MigrationCleanupIntegrationTest {
         val saved = app.db.chapterDao().getAll(target.id).single()
         assertTrue(saved.read && saved.bookmark && saved.downloaded)
         assertEquals(5, saved.lastPageRead)
-        MigrationCleanup(app).migrateAndRemove(source) { Unit to target.id }
+        MigrationCleanup(app).migrateAndRemove(source, MigrationDownloads.DELETE) { Unit to target.id }
         assertTrue(newFile.exists())
+    }
+
+    @Test
+    fun keepPreservesSourceDownloadsAndDestinationProgressForBothMigrationManagers() = runBlocking {
+        val manga = entry("old-manga", "manga", "$title-manga")
+        val mangaTarget = entry("new-manga", "manga-target", "$title-manga-target")
+        val mangaChapter = chapter(manga, downloaded = true)
+        val mangaDestinationChapter = chapter(mangaTarget, read = false, downloaded = true)
+        val mangaFile = download(manga, mangaChapter)
+        val destinationFile = download(mangaTarget, mangaDestinationChapter)
+        val details = SManga("manga-target", "Renamed destination")
+        val snapshot = MigrationChapterLoader.Snapshot(details, listOf(SChapter("1", "Chapter 1: renamed")))
+        MigrationCleanup(app).migrateAndRemove(manga, MigrationDownloads.KEEP) {
+            val result = MangaMigrationManager(app.repo).migrate(
+                manga, details, mangaTarget.source, preparedTarget = snapshot
+            )
+            result to result.manga.id
+        }
+        assertTrue(mangaFile.exists())
+        assertTrue(app.db.chapterDao().getAll(manga.id).single().downloaded)
+        assertFalse(requireNotNull(app.db.mangaDao().getById(manga.id)).favorite)
+        assertTrue(destinationFile.exists())
+        val saved = app.db.chapterDao().getAll(mangaTarget.id).single()
+        assertTrue(saved.downloaded && saved.read && saved.bookmark)
+        assertEquals(5, saved.lastPageRead)
+        MigrationCleanup(app).migrateAndRemove(manga, MigrationDownloads.DELETE) { Unit to mangaTarget.id }
+        assertTrue(mangaFile.exists())
+        assertTrue(app.db.chapterDao().getAll(manga.id).single().downloaded)
+
+        val novel = entry("old-novel", "novel", "$title-novel")
+        val novelChapter = chapter(novel, downloaded = true)
+        val novelFile = download(novel, novelChapter)
+        val fake = object : BookSource {
+            override val id = "test-novel"
+            override val name = "Test Novel"
+            override val isWebNovel = true
+            override suspend fun chapters(item: BookItem) = listOf(NovelChapter("Chapter 1", "1"))
+            override suspend fun popular(page: Int) = emptyList<BookItem>()
+            override suspend fun search(query: String, page: Int) = emptyList<BookItem>()
+        }
+        val item = BookItem(fake.id, fake.name, "new-novel", title, null, null, null)
+        val result = MigrationCleanup(app).migrateAndRemove(novel, MigrationDownloads.KEEP) {
+            val migrated = BookMigrationManager(app.repo) { fake }.migrate(novel, item)
+            migrated to migrated.manga.id
+        }
+        assertTrue(novelFile.exists())
+        assertTrue(app.db.chapterDao().getAll(novel.id).single().downloaded)
+        assertFalse(requireNotNull(app.db.mangaDao().getById(novel.id)).favorite)
+        assertTrue(app.db.chapterDao().getAll(result.manga.id).single().bookmark)
+    }
+
+    @Test
+    fun bothChoicesLeaveDownloadsWhenMigrationFailsOrIsIncomplete() = runBlocking {
+        for (choice in MigrationDownloads.entries) {
+            val source = entry("original-source", "source-$choice", "$title-$choice")
+            val target = entry("destination-source", "target-$choice", "$title-target-$choice")
+            val old = chapter(source, downloaded = true)
+            val file = download(source, old)
+            chapter(target, read = false)
+            try {
+                MigrationCleanup(app).migrateAndRemove<Unit>(source, choice) { throw IOException("offline") }
+                error("Migration should fail")
+            } catch (_: IOException) { }
+            try {
+                MigrationCleanup(app).migrateAndRemove(source, choice) { Unit to target.id }
+                error("Incomplete transfer should fail")
+            } catch (_: IOException) { }
+            assertTrue(file.exists())
+            assertTrue(app.db.chapterDao().getAll(source.id).single().downloaded)
+            assertTrue(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
+        }
+    }
+
+    @Test
+    fun cancellationBeforeMigrationCompletesPreservesDownloadsForBothChoices() = runBlocking {
+        for (choice in MigrationDownloads.entries) {
+            val source = entry("old", "cancel-$choice", "$title-cancel-$choice")
+            val file = download(source, chapter(source, downloaded = true))
+            val entered = CompletableDeferred<Unit>()
+            val job = async {
+                MigrationCleanup(app).migrateAndRemove<Unit>(source, choice) {
+                    entered.complete(Unit)
+                    awaitCancellation()
+                }
+            }
+            entered.await()
+            job.cancelAndJoin()
+            assertTrue(file.exists())
+            assertTrue(app.db.chapterDao().getAll(source.id).single().downloaded)
+            assertTrue(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
+        }
+    }
+
+    @Test
+    fun massChoiceAppliesToSuccessesAndDoesNotTouchFailedEntries() = runBlocking {
+        for (choice in MigrationDownloads.entries) {
+            val successful = (1..2).map { index ->
+                val source = entry("old", "$choice-$index", "$title-$choice-$index")
+                val target = entry("new", "$choice-$index", "$title-target-$choice-$index")
+                val file = download(source, chapter(source, downloaded = true))
+                chapter(target)
+                Triple(source, target, file)
+            }
+            val failed = entry("old", "$choice-failed", "$title-$choice-failed")
+            val failedFile = download(failed, chapter(failed, downloaded = true))
+            for ((source, target, _) in successful) {
+                MigrationCleanup(app).migrateAndRemove(source, choice) { Unit to target.id }
+            }
+            try {
+                MigrationCleanup(app).migrateAndRemove<Unit>(failed, choice) { throw IOException("offline") }
+                error("Migration should fail")
+            } catch (_: IOException) { }
+            for ((source, _, file) in successful) {
+                assertEquals(choice == MigrationDownloads.KEEP, file.exists())
+                assertEquals(choice == MigrationDownloads.KEEP, app.db.chapterDao().getAll(source.id).single().downloaded)
+                assertFalse(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
+            }
+            assertTrue(failedFile.exists())
+            assertTrue(requireNotNull(app.db.mangaDao().getById(failed.id)).favorite)
+        }
+    }
+
+    @Test
+    fun retryCleanupUsesSavedDestinationWithoutRepeatingMigration() = runBlocking {
+        val source = entry("old", "source")
+        val target = entry("new", "target")
+        val file = download(source, chapter(source, downloaded = true))
+        chapter(target)
+        var migrations = 0
+        val failing = MigrationCleanup(app) { _, _ -> throw IOException("storage unavailable") }
+        val error = try {
+            failing.migrateAndRemove(source, MigrationDownloads.DELETE) {
+                migrations++
+                Unit to target.id
+            }
+            error("Cleanup should fail")
+        } catch (e: MigrationCleanupException) { e }
+        assertTrue(file.exists())
+        assertTrue(requireNotNull(app.db.mangaDao().getById(target.id)).favorite)
+        val cleanup = MigrationCleanup(app)
+        assertEquals(target.id, cleanup.pendingDestination(source, target.source, SManga(target.url, target.title)))
+        val unrelated = entry("new", "unrelated", "$title-unrelated")
+        chapter(unrelated)
+        try {
+            cleanup.retryCleanup(source, unrelated.id, MigrationDownloads.DELETE)
+            error("Retry must not use a different destination")
+        } catch (_: IOException) { }
+        assertTrue(file.exists())
+        cleanup.retryCleanup(source, error.destinationId, MigrationDownloads.DELETE)
+        assertEquals(null, cleanup.pendingDestination(source, target.source, SManga(target.url, target.title)))
+        assertEquals(1, migrations)
+        assertFalse(file.exists())
+        assertFalse(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
     }
 
     @Test
@@ -100,7 +253,7 @@ class MigrationCleanupIntegrationTest {
         chapter(target)
         val file = download(source, old)
         assertEquals(app.storage.chapterDir(source, old, false)?.uri, app.storage.chapterDir(other, shared, false)?.uri)
-        MigrationCleanup(app).migrateAndRemove(source) { Unit to target.id }
+        MigrationCleanup(app).migrateAndRemove(source, MigrationDownloads.DELETE) { Unit to target.id }
         assertTrue(file.exists())
         assertTrue(requireNotNull(app.db.mangaDao().getById(other.id)).favorite)
         assertTrue(app.db.chapterDao().getAll(other.id).single().downloaded)
@@ -123,7 +276,7 @@ class MigrationCleanupIntegrationTest {
             app.storage.chapterDir(source, originals.first(), false)?.uri,
             app.storage.chapterDir(source, originals.last(), false)?.uri
         )
-        MigrationCleanup(app).migrateAndRemove(source) { Unit to target.id }
+        MigrationCleanup(app).migrateAndRemove(source, MigrationDownloads.DELETE) { Unit to target.id }
         assertFalse(file.exists())
         assertTrue(app.db.chapterDao().getAll(source.id).none { it.downloaded })
         assertFalse(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
@@ -136,7 +289,7 @@ class MigrationCleanupIntegrationTest {
         val old = chapter(source, downloaded = false)
         chapter(target)
         val partialFile = download(source, old)
-        MigrationCleanup(app).migrateAndRemove(source) { Unit to target.id }
+        MigrationCleanup(app).migrateAndRemove(source, MigrationDownloads.DELETE) { Unit to target.id }
         assertFalse(partialFile.exists())
         assertFalse(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
     }
@@ -147,10 +300,10 @@ class MigrationCleanupIntegrationTest {
         val target = entry("destination-source", "target")
         chapter(source)
         chapter(target)
-        MigrationCleanup(app).migrateAndRemove(source) { Unit to target.id }
+        MigrationCleanup(app).migrateAndRemove(source, MigrationDownloads.DELETE) { Unit to target.id }
         app.db.mangaDao().setFavorite(target.id, false, 0L)
         try {
-            MigrationCleanup(app).migrateAndRemove(source) { Unit to target.id }
+            MigrationCleanup(app).migrateAndRemove(source, MigrationDownloads.DELETE) { Unit to target.id }
             error("A retry must verify the destination")
         } catch (_: IOException) { }
         assertFalse(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
@@ -164,7 +317,7 @@ class MigrationCleanupIntegrationTest {
         chapter(target, read = false)
         val file = download(source, old)
         try {
-            MigrationCleanup(app).migrateAndRemove(source) { Unit to target.id }
+            MigrationCleanup(app).migrateAndRemove(source, MigrationDownloads.DELETE) { Unit to target.id }
             error("Incomplete transfer should fail")
         } catch (_: IOException) { }
         assertTrue(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
@@ -173,13 +326,13 @@ class MigrationCleanupIntegrationTest {
         app.db.chapterDao().update(targetChapter.copy(read = true, bookmark = true, lastPageRead = 5))
         app.prefs.storageUri = "content://invalid/tree/unavailable"
         try {
-            MigrationCleanup(app).migrateAndRemove(source) { Unit to target.id }
+            MigrationCleanup(app).migrateAndRemove(source, MigrationDownloads.DELETE) { Unit to target.id }
             error("Unavailable storage should fail")
         } catch (_: IOException) { }
         assertTrue(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
         assertTrue(requireNotNull(app.db.mangaDao().getById(target.id)).favorite)
         app.prefs.storageUri = null
-        MigrationCleanup(app).migrateAndRemove(source) { Unit to target.id }
+        MigrationCleanup(app).retryCleanup(source, target.id, MigrationDownloads.DELETE)
         assertFalse(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
     }
 
@@ -190,7 +343,7 @@ class MigrationCleanupIntegrationTest {
         chapter(source)
         chapter(target)
         val job = async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
-            MigrationCleanup(app).migrateAndRemove(source) { Unit to target.id }
+            MigrationCleanup(app).migrateAndRemove(source, MigrationDownloads.DELETE) { Unit to target.id }
         }
         job.cancelAndJoin()
         assertTrue(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
@@ -219,7 +372,7 @@ class MigrationCleanupIntegrationTest {
         val snapshot = MigrationChapterLoader.Snapshot(
             details, listOf(SChapter("1", "Chapter 1: renamed"), SChapter("2", "Chapter 2"))
         )
-        MigrationCleanup(app).migrateAndRemove(source) {
+        MigrationCleanup(app).migrateAndRemove(source, MigrationDownloads.DELETE) {
             val result = MangaMigrationManager(app.repo).migrate(
                 source, details, target.source, preparedTarget = snapshot
             )
@@ -253,7 +406,7 @@ class MigrationCleanupIntegrationTest {
             override suspend fun search(query: String, page: Int) = emptyList<BookItem>()
         }
         val item = BookItem(fake.id, fake.name, "target", title, null, null, null)
-        val result = MigrationCleanup(app).migrateAndRemove(source) {
+        val result = MigrationCleanup(app).migrateAndRemove(source, MigrationDownloads.DELETE) {
             val migrated = BookMigrationManager(app.repo) { fake }.migrate(source, item)
             migrated to migrated.manga.id
         }
@@ -275,12 +428,12 @@ class MigrationCleanupIntegrationTest {
         chapter(other)
         chapter(target)
         try {
-            MigrationCleanup(app).migrateAndRemove<Unit>(failed) { throw IOException("source failed") }
+            MigrationCleanup(app).migrateAndRemove<Unit>(failed, MigrationDownloads.DELETE) { throw IOException("source failed") }
             error("Migration should fail")
         } catch (_: IOException) { }
         assertTrue(requireNotNull(app.db.mangaDao().getById(failed.id)).favorite)
         assertTrue(requireNotNull(app.db.mangaDao().getById(other.id)).favorite)
-        MigrationCleanup(app).migrateAndRemove(other) { Unit to target.id }
+        MigrationCleanup(app).migrateAndRemove(other, MigrationDownloads.DELETE) { Unit to target.id }
         assertFalse(requireNotNull(app.db.mangaDao().getById(other.id)).favorite)
         assertTrue(requireNotNull(app.db.mangaDao().getById(failed.id)).favorite)
     }
@@ -304,7 +457,7 @@ class MigrationCleanupIntegrationTest {
         }
         val item = BookItem(fake.id, fake.name, "target", title, null, null, null)
         val job = async {
-            MigrationCleanup(app).migrateAndRemove(source) {
+            MigrationCleanup(app).migrateAndRemove(source, MigrationDownloads.DELETE) {
                 val migrated = BookMigrationManager(app.repo) { fake }.migrate(source, item)
                 migrated to migrated.manga.id
             }
@@ -334,7 +487,7 @@ class MigrationCleanupIntegrationTest {
             override suspend fun search(query: String, page: Int) = emptyList<BookItem>()
         }
         val item = BookItem(fake.id, fake.name, "target", title, null, null, null)
-        suspend fun migrate() = MigrationCleanup(app).migrateAndRemove(source) {
+        suspend fun migrate() = MigrationCleanup(app).migrateAndRemove(source, MigrationDownloads.DELETE) {
             val result = BookMigrationManager(app.repo) { fake }.migrate(source, item)
             result to result.manga.id
         }
@@ -359,7 +512,7 @@ class MigrationCleanupIntegrationTest {
         chapter(target)
         app.db.historyDao().upsert(HistoryEntity(chapterId = old.id, lastRead = 123))
         try {
-            MigrationCleanup(app).migrateAndRemove(source) { Unit to target.id }
+            MigrationCleanup(app).migrateAndRemove(source, MigrationDownloads.DELETE) { Unit to target.id }
             error("Missing history should prevent cleanup")
         } catch (_: IOException) { }
         assertTrue(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
@@ -394,13 +547,18 @@ class MigrationCleanupIntegrationTest {
             app.downloads.deleteDownload(manga, chapter)
         }
         try {
-            failingCleanup.migrateAndRemove(source) { Unit to target.id }
+            failingCleanup.migrateAndRemove(source, MigrationDownloads.DELETE) { Unit to target.id }
             error("Cleanup should fail")
         } catch (_: IOException) { }
         assertTrue(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
         assertTrue(requireNotNull(app.db.mangaDao().getById(target.id)).favorite)
         assertEquals(1, files.count { it.exists() })
-        MigrationCleanup(app).migrateAndRemove(source) { Unit to target.id }
+        try {
+            MigrationCleanup(app).retryCleanup(source, target.id, MigrationDownloads.KEEP)
+            error("Cannot switch to keep after deletion starts")
+        } catch (_: IOException) { }
+        assertTrue(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
+        MigrationCleanup(app).retryCleanup(source, target.id, MigrationDownloads.DELETE)
         assertFalse(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
         assertTrue(files.none { it.exists() })
         assertTrue(app.db.chapterDao().getAll(source.id).none { it.downloaded })
@@ -423,13 +581,14 @@ class MigrationCleanupIntegrationTest {
             app.downloads.deleteDownload(manga, chapter)
         }
         try {
-            cancelledCleanup.migrateAndRemove(source) { Unit to target.id }
+            cancelledCleanup.migrateAndRemove(source, MigrationDownloads.DELETE) { Unit to target.id }
             error("Cleanup should be cancelled")
         } catch (_: CancellationException) { }
         assertTrue(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
         assertTrue(requireNotNull(app.db.mangaDao().getById(target.id)).favorite)
         assertEquals(1, files.count { it.exists() })
-        MigrationCleanup(app).migrateAndRemove(source) { Unit to target.id }
+        assertEquals(target.id, MigrationCleanup(app).pendingDestination(source, target.source, SManga(target.url, target.title)))
+        MigrationCleanup(app).retryCleanup(source, target.id, MigrationDownloads.DELETE)
         assertFalse(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
         assertTrue(files.none { it.exists() })
     }
@@ -441,7 +600,7 @@ class MigrationCleanupIntegrationTest {
         chapter(source, downloaded = true)
         chapter(target)
         try {
-            MigrationCleanup(app).migrateAndRemove(source) { Unit to target.id }
+            MigrationCleanup(app).migrateAndRemove(source, MigrationDownloads.DELETE) { Unit to target.id }
             error("Missing download location should prevent cleanup")
         } catch (_: IOException) { }
         assertTrue(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)

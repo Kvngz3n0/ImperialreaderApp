@@ -57,6 +57,10 @@ import com.imperialreader.data.book.BookSources
 import com.imperialreader.data.network.CloudflareException
 import com.imperialreader.data.repo.MangaMigrationManager
 import com.imperialreader.data.repo.MangaMigrationOptions
+import com.imperialreader.data.repo.IncompleteMigrationException
+import com.imperialreader.data.repo.MigrationCleanup
+import com.imperialreader.data.repo.MigrationCleanupException
+import com.imperialreader.data.repo.MigrationDownloads
 import com.imperialreader.data.source.CombinedSource
 import com.imperialreader.data.source.SManga
 import com.imperialreader.data.storage.LocalScanner
@@ -256,6 +260,8 @@ class MangaDetailsActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity
                             else ChapterAction.TOGGLE_READ
                         )
                     } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: IncompleteMigrationException) {
                         throw e
                     } catch (e: Exception) {
                         toast("Could not update chapter: ${e.message}")
@@ -568,19 +574,23 @@ class MangaDetailsActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity
                     if (history.isChecked) add("history")
                     if (readerSettings.isChecked) add("reader_settings")
                 }
-                performMigration(
+                val options = MangaMigrationOptions(
+                    chapters = chapters.isChecked,
+                    category = category.isChecked,
+                    history = history.isChecked,
+                    readerSettings = readerSettings.isChecked
+                )
+                fun perform(downloads: MigrationDownloads?) = performMigration(
                     from = from,
                     targetSourceId = targetSourceId,
                     target = target,
                     combinedMembers = combinedMembers,
-                    options = MangaMigrationOptions(
-                        chapters = chapters.isChecked,
-                        category = category.isChecked,
-                        history = history.isChecked,
-                        readerSettings = readerSettings.isChecked
-                    ),
-                    replaceOriginal = replaceOriginal
+                    options = options,
+                    replaceOriginal = replaceOriginal,
+                    downloads = downloads
                 )
+                if (replaceOriginal) showMigrationDownloadChoice(this@MangaDetailsActivity, ::perform)
+                else perform(null)
             }
             dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEUTRAL)
                 .setOnClickListener { start(replaceOriginal = false) }
@@ -648,19 +658,38 @@ class MangaDetailsActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity
         target: SManga,
         combinedMembers: List<CombinedSource.Member>?,
         options: MangaMigrationOptions,
-        replaceOriginal: Boolean
+        replaceOriginal: Boolean,
+        downloads: MigrationDownloads?
     ) {
         val progress = showMigrationProgress()
         lifecycleScope.launch {
             try {
-                val result = MangaMigrationManager(app.repo).migrate(
-                    from = from,
-                    target = target,
-                    targetSourceId = targetSourceId,
-                    combinedMembers = combinedMembers,
-                    options = options,
-                    replaceOriginal = replaceOriginal
+                suspend fun migrate() = MangaMigrationManager(app.repo).migrate(
+                    from = from, target = target, targetSourceId = targetSourceId,
+                    combinedMembers = combinedMembers, options = options, replaceOriginal = false
                 )
+                val result = if (replaceOriginal) {
+                    val cleanup = MigrationCleanup(app)
+                    val pending = cleanup.pendingDestination(from, targetSourceId, target)
+                    if (pending != null) {
+                        try {
+                            cleanup.retryCleanup(from, pending, requireNotNull(downloads))
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            throw MigrationCleanupException(pending, e)
+                        }
+                        progress.dismiss()
+                        toast("Migration cleanup completed")
+                        startActivity(intent(this@MangaDetailsActivity, pending))
+                        finish()
+                        return@launch
+                    }
+                    cleanup.migrateAndRemove(from, requireNotNull(downloads)) {
+                        val migrated = migrate()
+                        migrated to migrated.manga.id
+                    }
+                } else migrate()
                 progress.dismiss()
                 toast(
                     "${if (replaceOriginal) "Migrated" else "Copied"} to ${result.manga.title}; " +
@@ -671,6 +700,13 @@ class MangaDetailsActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity
                 )
                 startActivity(intent(this@MangaDetailsActivity, result.manga.id))
                 finish()
+            } catch (e: MigrationCleanupException) {
+                progress.dismiss()
+                showMigrationCleanupRetry(this@MangaDetailsActivity, from, e.destinationId, requireNotNull(downloads),
+                    e.message ?: "Cleanup failed") {
+                    startActivity(intent(this@MangaDetailsActivity, e.destinationId))
+                    finish()
+                }
             } catch (e: CancellationException) {
                 progress.dismiss()
                 throw e

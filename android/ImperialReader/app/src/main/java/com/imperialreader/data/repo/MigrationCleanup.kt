@@ -5,10 +5,20 @@ import androidx.room.withTransaction
 import com.imperialreader.App
 import com.imperialreader.data.db.ChapterEntity
 import com.imperialreader.data.db.MangaEntity
+import com.imperialreader.data.source.CombinedSource
+import com.imperialreader.data.source.SManga
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import java.io.IOException
+
+internal enum class MigrationDownloads { DELETE, KEEP }
+
+internal class MigrationCleanupException(val destinationId: Long, cause: Exception) :
+    IOException("Destination saved, but cleanup is incomplete: ${cause.message}", cause)
+
+internal class IncompleteMigrationException(message: String) : IOException(message)
 
 internal class MigrationCleanup(
     private val app: App,
@@ -16,14 +26,89 @@ internal class MigrationCleanup(
 ) {
     private val journal by lazy { app.getSharedPreferences("migration_cleanup", Context.MODE_PRIVATE) }
 
-    suspend fun <T> migrateAndRemove(original: MangaEntity, migrate: suspend () -> Pair<T, Long>): T =
+    suspend fun <T> migrateAndRemove(
+        original: MangaEntity,
+        downloads: MigrationDownloads,
+        migrate: suspend () -> Pair<T, Long>
+    ): T =
         app.downloads.withIdleDownloads {
+            if (journal.contains("pending:${original.id}")) {
+                throw IOException("Complete the pending cleanup before starting another migration")
+            }
             val (result, destinationId) = migrate()
-            removeOriginal(original, destinationId)
+            try {
+                if (destinationId == original.id) throw IOException("Original and destination are the same entry")
+                if (app.db.mangaDao().getById(original.id)?.favorite == false) {
+                    removeOriginal(original, destinationId, downloads)
+                    return@withIdleDownloads result
+                }
+                val pending = JSONArray().put(original.source).put(original.url).put(destinationId).toString()
+                if (!journal.edit().putString("pending:${original.id}", pending).commit()) {
+                    throw IOException("Could not save cleanup retry information")
+                }
+                removeOriginal(original, destinationId, downloads)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IncompleteMigrationException) {
+                if (!clearPendingBeforeDeletion(original)) {
+                    throw MigrationCleanupException(destinationId, e)
+                }
+                throw e
+            } catch (e: Exception) {
+                throw MigrationCleanupException(destinationId, e)
+            }
             result
         }
 
-    private suspend fun removeOriginal(original: MangaEntity, destinationId: Long) {
+    suspend fun retryCleanup(original: MangaEntity, destinationId: Long, downloads: MigrationDownloads) =
+        app.downloads.withIdleDownloads {
+            val saved = journal.getString("pending:${original.id}", null)
+            if (saved != null) {
+                val pending = JSONArray(saved)
+                if (pending.getString(0) != original.source || pending.getString(1) != original.url ||
+                    pending.getLong(2) != destinationId
+                ) throw IOException("Pending cleanup identity does not match")
+            } else if (app.db.mangaDao().getById(original.id)?.favorite != false) {
+                throw IOException("No pending cleanup was found")
+            }
+            try {
+                removeOriginal(original, destinationId, downloads)
+            } catch (e: IncompleteMigrationException) {
+                if (!clearPendingBeforeDeletion(original)) {
+                    throw MigrationCleanupException(destinationId, e)
+                }
+                throw e
+            }
+        }
+
+    private suspend fun clearPendingBeforeDeletion(original: MangaEntity): Boolean {
+        val chapters = app.db.chapterDao().getAll(original.id)
+        if (chapters.any { journal.contains("${original.id}:${it.id}") }) return false
+        if (!journal.edit().remove("pending:${original.id}").commit()) {
+            throw IOException("Could not clear cleanup retry information")
+        }
+        return true
+    }
+
+    suspend fun pendingDestination(original: MangaEntity, sourceId: String, target: SManga): Long? {
+        val saved = journal.getString("pending:${original.id}", null) ?: return null
+        val pending = JSONArray(saved)
+        if (pending.getString(0) != original.source || pending.getString(1) != original.url) {
+            throw IOException("Pending cleanup belongs to a different original entry")
+        }
+        val destination = app.db.mangaDao().getById(pending.getLong(2))
+            ?: throw IOException("Pending cleanup destination is unavailable")
+        val matches = if (sourceId == CombinedSource.ID && destination.source == sourceId) {
+            val members = CombinedSource.decode(target.url).mapTo(HashSet(), MigrationEntryIdentity::memberKey)
+            CombinedSource.decode(destination.url).any { MigrationEntryIdentity.memberKey(it) in members }
+        } else {
+            MigrationEntryIdentity.matches(sourceId, target, destination)
+        }
+        if (!matches) throw IOException("Complete the pending cleanup for the previous destination first")
+        return destination.id
+    }
+
+    private suspend fun removeOriginal(original: MangaEntity, destinationId: Long, downloads: MigrationDownloads) {
         val (removed, journalKeys) = app.db.withTransaction {
             val dao = app.db.mangaDao()
             val source = dao.getById(original.id)
@@ -42,7 +127,7 @@ internal class MigrationCleanup(
             }
             val targets = chapterDao.getAll(destination.id)
             if (targets.isEmpty() || !progressTransferred(originals, targets)) {
-                throw IOException("Some chapters or progress could not be transferred; original kept for review")
+                throw IncompleteMigrationException("Some chapters or progress could not be transferred; original kept for review")
             }
             val comparison = MigrationChapterMatcher.compare(
                 originals.map(MigrationChapterMatcher::from), targets.map(MigrationChapterMatcher::from)
@@ -52,14 +137,17 @@ internal class MigrationCleanup(
             for (history in app.db.historyDao().forManga(source.id)) {
                 val targetId = historyTargets[history.chapterId]
                 if (targetId == null || (targetHistory[targetId]?.lastRead ?: Long.MIN_VALUE) < history.lastRead) {
-                    throw IOException("Some reading history could not be transferred; original kept for review")
+                    throw IncompleteMigrationException("Some reading history could not be transferred; original kept for review")
                 }
             }
-            if (!source.favorite) return@withTransaction false to keys
-            if (app.prefs.storageUri != null && app.storage.root() == null) {
+            if (!source.favorite && !journal.contains("pending:${source.id}")) return@withTransaction false to keys
+            if (downloads == MigrationDownloads.KEEP && keys.any(journal::contains)) {
+                throw IOException("Deletion was already started; retry with Delete downloads to finish cleanup")
+            }
+            if (downloads == MigrationDownloads.DELETE && app.prefs.storageUri != null && app.storage.root() == null) {
                 throw IOException("Download storage is unavailable; original kept for retry")
             }
-            val locations = originals.mapNotNull { chapter ->
+            val locations = if (downloads == MigrationDownloads.KEEP) emptyMap() else originals.mapNotNull { chapter ->
                 val location = app.storage.chapterDir(source, chapter, create = false)?.uri?.toString()
                 if (location == null && !chapter.downloaded) null
                 else (location ?: "missing:${chapter.id}") to chapter
@@ -110,11 +198,9 @@ internal class MigrationCleanup(
             true to keys
         }
         if (removed) app.downloads.cancelAllForManga(original.id)
-        if (journalKeys.isNotEmpty()) {
-            val editor = journal.edit()
-            journalKeys.forEach(editor::remove)
-            editor.apply()
-        }
+        val editor = journal.edit().remove("pending:${original.id}")
+        journalKeys.forEach(editor::remove)
+        if (!editor.commit()) throw IOException("Could not clear cleanup retry information")
     }
 
     companion object {

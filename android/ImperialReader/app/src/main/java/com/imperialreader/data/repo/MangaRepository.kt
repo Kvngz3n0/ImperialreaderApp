@@ -132,11 +132,13 @@ class MangaRepository(private val ctx: Context) {
     }
 
     /** Re-fetches details + chapter list from the source. Returns the number of NEW chapters. */
-    suspend fun refresh(manga: MangaEntity): Int = refresh(manga, refreshController = null)
+    suspend fun refresh(manga: MangaEntity, preserveDownloadPaths: Boolean = false): Int =
+        refresh(manga, refreshController = null, preserveDownloadPaths = preserveDownloadPaths)
 
     private suspend fun refresh(
         manga: MangaEntity,
-        refreshController: LibraryRefreshConcurrencyController?
+        refreshController: LibraryRefreshConcurrencyController?,
+        preserveDownloadPaths: Boolean = false
     ): Int {
         if (manga.source == LOCAL_SOURCE_ID) return 0
         val bookSource = BookSources.get(manga.source)
@@ -171,7 +173,7 @@ class MangaRepository(private val ctx: Context) {
                         chapterNumber = index + 1f
                     )
                 }
-            val added = syncChapters(updatedManga.id, chapters, trackUpdates = true)
+            val added = syncChapters(updatedManga.id, chapters, trackUpdates = true, preserveDownloadPaths = preserveDownloadPaths)
                 val latest = db.mangaDao().getById(updatedManga.id) ?: updatedManga
                 db.mangaDao().update(
                     latest.copy(
@@ -222,11 +224,13 @@ class MangaRepository(private val ctx: Context) {
         if (chapters.any { it.name.isBlank() || it.url.isBlank() }) {
             throw IOException("${source.name} returned invalid chapter entries; the existing chapter list was kept")
         }
-        val added = syncChapters(manga.id, chapters, trackUpdates = true)
+        val added = syncChapters(manga.id, chapters, trackUpdates = true, preserveDownloadPaths = preserveDownloadPaths)
         val latest = db.mangaDao().getById(manga.id) ?: updatedManga
         db.mangaDao().update(
             latest.copy(
-                title = updatedManga.title,
+                title = if (preserveDownloadPaths && db.chapterDao().getAll(manga.id).any { it.downloaded }) {
+                    latest.title
+                } else updatedManga.title,
                 author = updatedManga.author,
                 artist = updatedManga.artist,
                 description = updatedManga.description,
