@@ -16,6 +16,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -79,6 +80,9 @@ class MigrationCleanupIntegrationTest {
         val oldFile = download(source, old)
         val newFile = download(target, new)
         MigrationCleanup(app).migrateAndRemove(source, MigrationDownloads.DELETE) { Unit to target.id }
+        val library = app.db.mangaDao().observeLibrary().first().map { it.manga.id }
+        assertFalse(source.id in library)
+        assertTrue(target.id in library)
         assertFalse(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
         assertTrue(requireNotNull(app.db.mangaDao().getById(target.id)).favorite)
         assertFalse(oldFile.exists())
@@ -109,6 +113,8 @@ class MigrationCleanupIntegrationTest {
         assertTrue(mangaFile.exists())
         assertTrue(app.db.chapterDao().getAll(manga.id).single().downloaded)
         assertFalse(requireNotNull(app.db.mangaDao().getById(manga.id)).favorite)
+        assertFalse(app.db.mangaDao().observeLibrary().first().any { it.manga.id == manga.id })
+        assertTrue(app.db.mangaDao().observeLibrary().first().any { it.manga.id == mangaTarget.id })
         assertTrue(destinationFile.exists())
         val saved = app.db.chapterDao().getAll(mangaTarget.id).single()
         assertTrue(saved.downloaded && saved.read && saved.bookmark)
@@ -136,6 +142,9 @@ class MigrationCleanupIntegrationTest {
         assertTrue(novelFile.exists())
         assertTrue(app.db.chapterDao().getAll(novel.id).single().downloaded)
         assertFalse(requireNotNull(app.db.mangaDao().getById(novel.id)).favorite)
+        val library = app.db.mangaDao().observeLibrary().first().map { it.manga.id }
+        assertFalse(novel.id in library)
+        assertTrue(result.manga.id in library)
         assertTrue(app.db.chapterDao().getAll(result.manga.id).single().bookmark)
     }
 
@@ -204,6 +213,11 @@ class MigrationCleanupIntegrationTest {
                 assertEquals(choice == MigrationDownloads.KEEP, file.exists())
                 assertEquals(choice == MigrationDownloads.KEEP, app.db.chapterDao().getAll(source.id).single().downloaded)
                 assertFalse(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
+            }
+            val library = app.db.mangaDao().observeLibrary().first().map { it.manga.id }
+            successful.forEach { (source, target, _) ->
+                assertFalse(source.id in library)
+                assertTrue(target.id in library)
             }
             assertTrue(failedFile.exists())
             assertTrue(requireNotNull(app.db.mangaDao().getById(failed.id)).favorite)
@@ -292,6 +306,21 @@ class MigrationCleanupIntegrationTest {
         MigrationCleanup(app).migrateAndRemove(source, MigrationDownloads.DELETE) { Unit to target.id }
         assertFalse(partialFile.exists())
         assertFalse(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
+    }
+
+    @Test
+    fun missingChapterWithoutProgressDoesNotLeaveDuplicateInLibrary() = runBlocking {
+        val source = entry("old", "source")
+        val target = entry("new", "target")
+        chapter(source)
+        chapter(target)
+        app.db.chapterDao().insertAll(listOf(
+            ChapterEntity(mangaId = source.id, url = "2", name = "Chapter 2")
+        ))
+        MigrationCleanup(app).migrateAndRemove(source, MigrationDownloads.KEEP) { Unit to target.id }
+        val ids = app.db.mangaDao().observeLibrary().first().map { it.manga.id }
+        assertFalse(source.id in ids)
+        assertTrue(target.id in ids)
     }
 
     @Test
@@ -410,6 +439,9 @@ class MigrationCleanupIntegrationTest {
             val migrated = BookMigrationManager(app.repo) { fake }.migrate(source, item)
             migrated to migrated.manga.id
         }
+        val library = app.db.mangaDao().observeLibrary().first().map { it.manga.id }
+        assertFalse(source.id in library)
+        assertTrue(result.manga.id in library)
         assertFalse(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
         assertTrue(result.manga.favorite)
         val saved = app.db.chapterDao().getAll(result.manga.id).single()

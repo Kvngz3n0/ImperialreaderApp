@@ -209,7 +209,7 @@ internal class MigrationCleanup(
                 originals.map(MigrationChapterMatcher::from),
                 targets.map(MigrationChapterMatcher::from)
             )
-            if (originals.isEmpty() || comparison.leftOnly.isNotEmpty()) return false
+            if (originals.isEmpty() || targets.isEmpty()) return false
             val matches = comparison.pairs.associate { it.first to it.second }
             return originals.withIndex().all { (index, old) ->
                 if (!old.read && !old.bookmark && old.lastPageRead <= 0) return@all true

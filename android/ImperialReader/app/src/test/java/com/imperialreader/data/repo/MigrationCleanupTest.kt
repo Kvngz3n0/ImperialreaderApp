@@ -25,4 +25,12 @@ class MigrationCleanupTest {
         assertFalse(MigrationCleanup.progressTransferred(listOf(chapter(1, "Chapter 1")), emptyList()))
         assertFalse(MigrationCleanup.progressTransferred(emptyList(), listOf(chapter(2, "Chapter 1"))))
     }
+
+    @Test
+    fun missingChaptersWithoutProgressDoNotPreventReplacement() {
+        val source = listOf(chapter(1, "Chapter 1", read = true), chapter(2, "Chapter 2"))
+        val destination = listOf(chapter(3, "Chapter 1", read = true))
+        assertTrue(MigrationCleanup.progressTransferred(source, destination))
+        assertFalse(MigrationCleanup.progressTransferred(source.map { it.copy(bookmark = true) }, destination))
+    }
 }
