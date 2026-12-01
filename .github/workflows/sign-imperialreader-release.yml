@@ -1,0 +1,66 @@
+name: Build signed Imperial Reader release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  signed-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require trusted branch and signing secrets
+        env:
+          STORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -eu
+          test "$GITHUB_REF" = "refs/heads/main" || { echo "Run this workflow from main." >&2; exit 1; }
+          test -n "$STORE" && test -n "$STORE_PASSWORD" && test -n "$KEY_ALIAS" && test -n "$KEY_PASSWORD" \
+            || { echo "Required signing secrets are missing." >&2; exit 1; }
+
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - name: Install Android platform and build tools
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.2"
+      - name: Build unsigned release APK
+        working-directory: android/ImperialReader
+        run: gradle assembleRelease --no-daemon
+      - name: Sign and verify APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -eu
+          umask 077
+          keystore="$(mktemp "$RUNNER_TEMP/imperial-keystore.XXXXXX")"
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          apksigner="$ANDROID_HOME/build-tools/34.0.0/apksigner"
+          "$apksigner" sign --ks "$keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
+            --out "$RUNNER_TEMP/ImperialReader-release.apk" \
+            android/ImperialReader/app/build/outputs/apk/release/app-release-unsigned.apk
+          verification="$("$apksigner" verify --verbose --print-certs "$RUNNER_TEMP/ImperialReader-release.apk")"
+          printf '%s\n' "$verification" | grep -Fx 'Number of signers: 1' > /dev/null
+          printf '%s\n' "$verification" | grep -Fx 'Signer #1 certificate SHA-256 digest: 8004f2c9f513ab88a23a4e4801a4afe02111bcf4dee6a97a089c35022fde2210' > /dev/null
+          echo "APK signature matches the V19 certificate."
+      - name: Upload signed APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ImperialReader-signed-release
+          path: ${{ runner.temp }}/ImperialReader-release.apk
+          if-no-files-found: error
+          retention-days: 7

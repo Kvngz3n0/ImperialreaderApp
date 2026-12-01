@@ -1,0 +1,54 @@
+name: Back up Imperial Reader signing key
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  encrypted-backup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Encrypt and verify signing-key backup
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          BACKUP_PASSPHRASE: ${{ secrets.ANDROID_BACKUP_PASSPHRASE }}
+        run: |
+          set -eu
+          test "$GITHUB_REF" = "refs/heads/main" || { echo "Run this workflow from main." >&2; exit 1; }
+          test -n "$ANDROID_KEYSTORE_BASE64" && test -n "$ANDROID_KEYSTORE_PASSWORD" \
+            && test -n "$ANDROID_KEY_ALIAS" && test -n "$BACKUP_PASSPHRASE" \
+            || { echo "Required backup secrets are missing." >&2; exit 1; }
+          test "${#BACKUP_PASSPHRASE}" -ge 20 || { echo "Backup passphrase must be at least 20 characters." >&2; exit 1; }
+          umask 077
+          keystore="$(mktemp "$RUNNER_TEMP/imperial-keystore.XXXXXX")"
+          restored="$(mktemp "$RUNNER_TEMP/imperial-restored.XXXXXX")"
+          trap 'rm -f "$keystore" "$restored"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          info="$(keytool -list -v -keystore "$keystore" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEY_ALIAS")"
+          printf '%s\n' "$info" | grep -F 'Entry type: PrivateKeyEntry' > /dev/null
+          printf '%s\n' "$info" | grep -Fi 'SHA256: 80:04:F2:C9:F5:13:AB:88:A2:3A:4E:48:01:A4:AF:E0:21:11:BC:F4:DE:E6:A9:7A:08:9C:35:02:2F:DE:22:10' > /dev/null
+          printf '%s' "$BACKUP_PASSPHRASE" | gpg --batch --yes --no-symkey-cache --pinentry-mode loopback --passphrase-fd 0 \
+            --symmetric --cipher-algo AES256 --s2k-digest-algo SHA256 --s2k-count 65011712 \
+            --output "$RUNNER_TEMP/ImperialReader-signing-key.gpg" "$keystore"
+          printf '%s' "$BACKUP_PASSPHRASE" | gpg --batch --yes --no-symkey-cache --pinentry-mode loopback --passphrase-fd 0 \
+            --output "$restored" --decrypt "$RUNNER_TEMP/ImperialReader-signing-key.gpg"
+          cmp -s "$keystore" "$restored"
+          echo "Encrypted backup verified against the V19 keystore."
+      - name: Upload encrypted backup
+        uses: actions/upload-artifact@v4
+        with:
+          name: ImperialReader-encrypted-signing-key
+          path: ${{ runner.temp }}/ImperialReader-signing-key.gpg
+          if-no-files-found: error
+          retention-days: 7
+      - name: Remove encrypted temporary file
+        if: always()
+        run: rm -f "$RUNNER_TEMP/ImperialReader-signing-key.gpg"

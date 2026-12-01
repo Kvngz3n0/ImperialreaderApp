@@ -133,6 +133,8 @@ The APK is written to `android/ImperialReader/app/build/outputs/apk/debug/`. A G
 
 To build a release APK, run `gradle assembleRelease` from `android/ImperialReader`. Without a configured signing key, Gradle produces an unsigned release APK.
 
+See the [V19 signing and recovery guide](android/ImperialReader/SIGNING.md) for encrypted key backups and manual signed-release builds.
+
 The in-app updater checks APK assets on the V9 release, choosing the most recently created one; its rate-limit fallback uses `ImperialReader-V19-latest.apk` there. For each future update, publish a higher version code signed by the same V19 key and replace that fallback asset as well. A different signing key cannot update existing installations.
 
 ## Repository layout

@@ -67,6 +67,8 @@ gradle :app:testDebugUnitTest :app:assembleDebug
 
 The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. The repository-level GitHub Actions workflow is `.github/workflows/build-imperialreader-apk.yml`. Release builds require signing configuration; an unsigned APK is not suitable for distribution.
 
+For V19 key recovery, encrypted backups and manual signed-release builds, see [SIGNING.md](SIGNING.md).
+
 ## Notes
 
 - Source websites and public APIs can change, become unavailable, or apply access restrictions. Imperial Reader does not bypass those restrictions.
