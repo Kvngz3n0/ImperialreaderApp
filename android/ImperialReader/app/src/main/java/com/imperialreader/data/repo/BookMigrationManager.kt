@@ -6,7 +6,6 @@ import com.imperialreader.data.book.BookSources
 import com.imperialreader.data.db.HistoryEntity
 import com.imperialreader.data.db.MangaEntity
 import com.imperialreader.data.source.SManga
-import com.imperialreader.data.source.normalizeTitle
 import com.imperialreader.util.app
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -59,36 +58,40 @@ class BookMigrationManager(private val repo: MangaRepository) {
 
             val oldChapters = app.db.chapterDao().getAll(from.id)
             val newChapters = app.db.chapterDao().getAll(destination.id)
-            val oldProgress = oldChapters.filter { it.read || it.bookmark || it.lastPageRead > 0 }
-            val progressByTitle = oldProgress.groupBy { normalizeTitle(it.name) }
-            var copied = 0
+            val oldByTitle = oldChapters.groupBy { MigrationMatcher.normalize(it.name) }
+            val newByTitle = newChapters.groupBy { MigrationMatcher.normalize(it.name) }
+            val matches = oldByTitle.mapNotNull { (title, old) ->
+                val new = newByTitle[title]
+                if (title.isNotBlank() && old.size == 1 && new?.size == 1) old.single().id to new.single().id
+                else null
+            }.toMap()
+            val oldById = oldChapters.associateBy { it.id }
+            val newToOld = matches.entries.associate { (old, new) -> new to old }
             val updated = newChapters.map { chapter ->
-                val match = progressByTitle[normalizeTitle(chapter.name)]
-                    ?.maxByOrNull { it.lastPageRead }
-                    ?: return@map chapter
-                copied++
+                val match = newToOld[chapter.id]?.let(oldById::get) ?: return@map chapter
                 chapter.copy(
                     read = chapter.read || match.read,
                     bookmark = chapter.bookmark || match.bookmark,
                     lastPageRead = maxOf(chapter.lastPageRead, match.lastPageRead)
                 )
             }
-            val matchedTitles = newChapters.mapTo(HashSet()) { normalizeTitle(it.name) }
-            val unmatched = oldProgress.map { normalizeTitle(it.name) }.distinct().count { it !in matchedTitles }
+            val changed = updated.filterIndexed { index, chapter -> chapter != newChapters[index] }
+            val oldProgress = oldChapters.filter { it.read || it.bookmark || it.lastPageRead > 0 }
+            val copied = oldProgress.count { it.id in matches }
+            val unmatched = oldProgress.size - copied
             val oldHistory = app.db.historyDao().latestForManga(from.id)
             val historyChapter = oldHistory?.let { history ->
-                oldChapters.firstOrNull { it.id == history.chapterId }
-                    ?.let { old -> newChapters.firstOrNull { normalizeTitle(it.name) == normalizeTitle(old.name) } }
+                matches[history.chapterId]
             }
 
             app.db.withTransaction {
-                app.db.chapterDao().updateAll(updated)
+                if (changed.isNotEmpty()) app.db.chapterDao().updateAll(changed)
                 if (oldHistory != null && historyChapter != null) {
                     val existingHistory = app.db.historyDao().latestForManga(destination.id)
                     if (existingHistory == null || oldHistory.lastRead > existingHistory.lastRead) {
                         app.db.historyDao().deleteForManga(destination.id)
                         app.db.historyDao().upsert(
-                            HistoryEntity(chapterId = historyChapter.id, lastRead = oldHistory.lastRead)
+                            HistoryEntity(chapterId = historyChapter, lastRead = oldHistory.lastRead)
                         )
                     }
                 }

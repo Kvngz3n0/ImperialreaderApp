@@ -26,6 +26,7 @@ The V19 MegaPlay WebVTT subtitle discovery and sidecar download changes are also
 - Organize entries with categories, filters, sorting, unread/bookmark/download badges, and chapter status/progress.
 - Source-provided publication statuses distinguish **Ongoing**, **Completed**, **Hiatus**, and **Axed**.
 - Select multiple entries to change categories, remove entries, or review and run compatible bulk migrations. Manga, web novels, and catalog-backed book entries use separate migration/import paths; original entries are kept.
+- Mass migration suggests only unambiguous high-confidence title matches; review possible matches manually. Chapter review fetches independent sources concurrently, reuses recent lists for two minutes, and leaves duplicate or uncertain chapter matches unmatched. Retries skip entries already migrated in the current screen.
 - Refresh chapter lists or update the library for newly published chapters.
 
 ### Readers and downloads

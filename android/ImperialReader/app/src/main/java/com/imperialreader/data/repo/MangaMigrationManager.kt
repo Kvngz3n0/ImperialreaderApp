@@ -3,7 +3,6 @@ package com.imperialreader.data.repo
 import androidx.room.withTransaction
 import com.imperialreader.data.db.MangaEntity
 import com.imperialreader.data.source.CombinedSource
-import com.imperialreader.data.source.SChapter
 import com.imperialreader.data.source.SManga
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -44,39 +43,35 @@ class MangaMigrationManager(private val repo: MangaRepository) {
             ?: throw IllegalStateException("Migrated entry disappeared")
         val oldChapters = app.db.chapterDao().getAll(from.id)
         val targetChapters = app.db.chapterDao().getAll(refreshed.id)
-        val sourceProgress = if (options.chapters) {
-            oldChapters.filter { it.read || it.bookmark || it.lastPageRead > 0 }
-        } else {
-            emptyList()
+        fun hasProgress(index: Int): Boolean = options.chapters && oldChapters[index].let {
+            it.read || it.bookmark || it.lastPageRead > 0
         }
-        val progressByKey = sourceProgress.groupBy(::chapterKey)
-        var copied = 0
-        val updated = targetChapters.map { chapter ->
-            val matches = progressByKey[chapterKey(chapter)].orEmpty()
-            if (matches.isEmpty()) {
-                chapter
-            } else {
-                copied++
+        val comparison = MigrationChapterMatcher.compare(
+            oldChapters.map(MigrationChapterMatcher::from),
+            targetChapters.map(MigrationChapterMatcher::from)
+        )
+        val byTarget = comparison.pairs.associate { (old, new) -> new to old }
+        val copied = comparison.pairs.count { (old, _) -> hasProgress(old) }
+        val updated = targetChapters.mapIndexed { index, chapter ->
+            val match = byTarget[index]?.let(oldChapters::get)
+            if (match == null || !options.chapters) chapter else {
                 chapter.copy(
-                    read = chapter.read || matches.any { it.read },
-                    bookmark = chapter.bookmark || matches.any { it.bookmark },
-                    lastPageRead = maxOf(chapter.lastPageRead, matches.maxOf { it.lastPageRead })
+                    read = chapter.read || match.read,
+                    bookmark = chapter.bookmark || match.bookmark,
+                    lastPageRead = maxOf(chapter.lastPageRead, match.lastPageRead)
                 )
             }
         }
-        val targetKeys = targetChapters.mapTo(HashSet(), ::chapterKey)
-        val unmatched = sourceProgress.map(::chapterKey).distinct().count { it !in targetKeys }
+        val changed = updated.filterIndexed { index, chapter -> chapter != targetChapters[index] }
+        val unmatched = comparison.leftOnly.count(::hasProgress)
         val sourceHistory = if (options.history) app.db.historyDao().latestForManga(from.id) else null
         val historyTarget = sourceHistory?.let { history ->
-            val oldChapter = oldChapters.firstOrNull { it.id == history.chapterId }
-            oldChapter?.let { sourceChapter ->
-                updated.firstOrNull { chapterKey(it) == chapterKey(sourceChapter) }
-                    ?.let { it.id to history.lastRead }
-            }
+            val oldIndex = oldChapters.indexOfFirst { it.id == history.chapterId }
+            comparison.pairs.firstOrNull { it.first == oldIndex }?.let { updated[it.second].id to history.lastRead }
         }
 
         app.db.withTransaction {
-            app.db.chapterDao().updateAll(updated)
+            if (changed.isNotEmpty()) app.db.chapterDao().updateAll(changed)
             val latest = dao.getById(refreshed.id) ?: refreshed
             dao.update(
                 latest.copy(
@@ -117,13 +112,4 @@ class MangaMigrationManager(private val repo: MangaRepository) {
             unmatchedChapters = unmatched
         )
     }
-
-    private fun chapterKey(chapter: com.imperialreader.data.db.ChapterEntity): String =
-        CombinedSource.chapterKey(
-            SChapter(
-                url = chapter.url,
-                name = chapter.name,
-                chapterNumber = chapter.chapterNumber
-            )
-        )
 }
