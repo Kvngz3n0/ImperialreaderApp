@@ -28,10 +28,12 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.MimeTypes
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -42,6 +44,7 @@ import com.imperialreader.data.db.ChapterEntity
 import com.imperialreader.data.source.ChapterPages
 import com.imperialreader.data.source.SChapter
 import com.imperialreader.data.source.SManga
+import com.imperialreader.data.source.SubtitleTrack
 import com.imperialreader.data.source.VideoOption
 import com.imperialreader.data.repo.ReadingMediaKind
 import com.imperialreader.data.repo.ReadingSessionRecorder
@@ -107,6 +110,9 @@ class AnimePlayerActivity : AppCompatActivity() {
     private var webPlayer: WebView? = null
     private var readingRecorder: ReadingSessionRecorder? = null
     private var playerActivityStarted = false
+    private var webEpisodeEnded = false
+    private var webPositionMs = 0L
+    private var webDurationMs = 0L
     private var loadJob: Job? = null
     private var playJob: Job? = null
     private val recoveredDownloads = mutableMapOf<String, File>()
@@ -187,11 +193,22 @@ class AnimePlayerActivity : AppCompatActivity() {
             val web = webPlayer
             if (!playerActivityStarted || web == null || web.visibility != View.VISIBLE) return
             web.evaluateJavascript(
-                "(function(){return Array.from(document.querySelectorAll('video')).some(function(v){" +
-                    "return !v.paused&&!v.ended&&v.currentTime>0;});})()"
+                "(function(){var v=document.querySelector('video');if(!v)return '0,0,0,1';" +
+                    "return [Math.round(v.currentTime*1000),Math.round((isFinite(v.duration)?v.duration:0)*1000)," +
+                    "v.ended?1:0,v.paused?1:0].join(',');})()"
             ) { result ->
                 if (playerActivityStarted && webPlayer === web) {
-                    readingRecorder?.setPlaybackActive(result == "true")
+                    val state = result?.removeSurrounding("\"")?.split(',').orEmpty()
+                    webPositionMs = state.getOrNull(0)?.toLongOrNull() ?: webPositionMs
+                    webDurationMs = state.getOrNull(1)?.toLongOrNull() ?: webDurationMs
+                    val ended = state.getOrNull(2) == "1"
+                    val paused = state.getOrNull(3) != "0"
+                    readingRecorder?.setPlaybackActive(!paused && !ended && webPositionMs > 0L)
+                    if (ended && !webEpisodeEnded) {
+                        webEpisodeEnded = true
+                        saveProgress(true)
+                        if (index + 1 in episodes.indices) openEpisode(1)
+                    }
                     handler.postDelayed(this, 2_000)
                 }
             }
@@ -332,8 +349,16 @@ class AnimePlayerActivity : AppCompatActivity() {
                 val localFiles = if (ch.downloaded) {
                     app.storage.chapterDir(m, ch, create = false)?.listFiles()?.filter { !it.isDirectory }.orEmpty()
                 } else emptyList()
-                val localSub = localFiles.firstOrNull { (it.name ?: "").startsWith("001") }
-                val localDub = localFiles.firstOrNull { (it.name ?: "").startsWith("002") }
+                val localSub = localFiles.firstOrNull {
+                    (it.name ?: "").startsWith("001") && !it.name.orEmpty().endsWith(".vtt", true)
+                }
+                val localDub = localFiles.firstOrNull {
+                    (it.name ?: "").startsWith("002") && !it.name.orEmpty().endsWith(".vtt", true)
+                }
+                val localSubtitles = localFiles.filter { (it.name ?: "").startsWith("001.subtitle-") && it.name.orEmpty().endsWith(".vtt", true) }
+                    .map { file -> file.toSubtitleTrack() }
+                val localDubSubtitles = localFiles.filter { (it.name ?: "").startsWith("002.subtitle-") && it.name.orEmpty().endsWith(".vtt", true) }
+                    .map { file -> file.toSubtitleTrack() }
                 if (ch.downloaded && localSub == null && localDub == null) {
                     throw IOException("The downloaded episode could not be found in the selected storage folder. Check the folder and its permissions, or delete and download the episode again.")
                 }
@@ -341,10 +366,10 @@ class AnimePlayerActivity : AppCompatActivity() {
                     val unwrapAnikoto = source.id == "anime_anikototv_to"
                     options = buildList {
                         if (localSub != null) add(VideoOption("Downloaded SUB", false) {
-                            downloadedPages(localSub.uri, unwrapAnikoto && localSub.name.orEmpty().endsWith(".ts", true))
+                            downloadedPages(localSub.uri, unwrapAnikoto && localSub.name.orEmpty().endsWith(".ts", true), localSubtitles)
                         })
                         if (localDub != null) add(VideoOption("Downloaded DUB", true) {
-                            downloadedPages(localDub.uri, unwrapAnikoto && localDub.name.orEmpty().endsWith(".ts", true))
+                            downloadedPages(localDub.uri, unwrapAnikoto && localDub.name.orEmpty().endsWith(".ts", true), localDubSubtitles)
                         })
                     }
                     val wantDub = prefs.getBoolean("dub", false)
@@ -393,7 +418,18 @@ class AnimePlayerActivity : AppCompatActivity() {
                 val downloaded = options[i].label.startsWith("Downloaded ")
                 val startMs = pendingStartMs
                 val p = buildPlayer(pages.headers, downloaded, startMs)
-                p.setMediaItem(MediaItem.fromUri(url))
+                val mediaItem = MediaItem.Builder()
+                    .setUri(url)
+                    .setSubtitleConfigurations(pages.subtitles.mapIndexed { index, subtitle ->
+                        MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitle.url))
+                            .setMimeType(MimeTypes.TEXT_VTT)
+                            .setLabel(subtitle.label)
+                            .setLanguage(subtitle.language)
+                            .setSelectionFlags(if (index == 0) C.SELECTION_FLAG_DEFAULT else 0)
+                            .build()
+                    })
+                    .build()
+                p.setMediaItem(mediaItem)
                 p.prepare()
                 if (!downloaded && startMs > 0) p.seekTo(startMs)
                 pendingStartMs = 0L
@@ -408,10 +444,21 @@ class AnimePlayerActivity : AppCompatActivity() {
 
     private fun nextServer() = playOption(if (options.size > 1) (optionIndex + 1) % options.size else optionIndex)
 
-    private suspend fun downloadedPages(uri: Uri, checkWrapper: Boolean): ChapterPages {
-        if (!checkWrapper) return ChapterPages(listOf(uri.toString()), emptyMap())
+    private fun androidx.documentfile.provider.DocumentFile.toSubtitleTrack(): SubtitleTrack {
+        val metadata = name.orEmpty().substringAfter("subtitle-").removeSuffix(".vtt")
+        val index = metadata.substringBefore('-').toIntOrNull() ?: 1
+        val language = metadata.substringAfter('-', "und").takeUnless { it == "und" }
+        return SubtitleTrack(uri.toString(), language?.uppercase() ?: "Subtitle $index", language)
+    }
+
+    private suspend fun downloadedPages(
+        uri: Uri,
+        checkWrapper: Boolean,
+        subtitles: List<SubtitleTrack> = emptyList()
+    ): ChapterPages {
+        if (!checkWrapper) return ChapterPages(listOf(uri.toString()), emptyMap(), subtitles = subtitles)
         recoveredDownloads[uri.toString()]?.takeIf { it.isFile }?.let {
-            return ChapterPages(listOf(Uri.fromFile(it).toString()), emptyMap())
+            return ChapterPages(listOf(Uri.fromFile(it).toString()), emptyMap(), subtitles = subtitles)
         }
         var temporary: File? = null
         try {
@@ -437,7 +484,11 @@ class AnimePlayerActivity : AppCompatActivity() {
                 }
             }
             if (recovered != null) recoveredDownloads[uri.toString()] = recovered
-            return ChapterPages(listOf(recovered?.let { Uri.fromFile(it).toString() } ?: uri.toString()), emptyMap())
+            return ChapterPages(
+                listOf(recovered?.let { Uri.fromFile(it).toString() } ?: uri.toString()),
+                emptyMap(),
+                subtitles = subtitles
+            )
         } catch (e: Exception) {
             temporary?.let {
                 if (!it.delete() && it.exists()) Log.w("AnimePlayer", "Could not remove incomplete playback file")
@@ -520,6 +571,9 @@ class AnimePlayerActivity : AppCompatActivity() {
 
     private fun openWebPlayer(url: String, headers: Map<String, String>) {
         releasePlayer()
+        webEpisodeEnded = false
+        webPositionMs = 0L
+        webDurationMs = 0L
         val web = webPlayer ?: WebView(this).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
@@ -527,6 +581,10 @@ class AnimePlayerActivity : AppCompatActivity() {
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView, url: String?) {
                     handler.removeCallbacks(webPlaybackProbe)
+                    view.evaluateJavascript(
+                        "(function(){var v=document.querySelector('video');if(v){var p=v.play();if(p&&p.catch)p.catch(function(){})}})()",
+                        null
+                    )
                     handler.postDelayed(webPlaybackProbe, 1_000)
                 }
             }
@@ -602,12 +660,13 @@ class AnimePlayerActivity : AppCompatActivity() {
     }
 
     private fun saveProgress(finished: Boolean) {
-        val p = player ?: return
+        val p = player
+        if (p == null && webPlayer?.visibility != View.VISIBLE) return
         val id = chapterId
         if (id == 0L) return
-        val duration = p.duration
+        val duration = p?.duration?.takeIf { it > 0L } ?: webDurationMs
         if (duration <= 0L) return
-        val position = p.currentPosition
+        val position = p?.currentPosition?.coerceAtLeast(0L) ?: webPositionMs
         val done = finished || position >= duration * 0.9
         val read = done || episodeWasRead
         val seconds = if (done) 0 else (position / 1000).toInt()

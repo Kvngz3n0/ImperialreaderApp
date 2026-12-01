@@ -1,9 +1,7 @@
 package com.imperialreader
 
 import android.app.Application
-import android.app.Activity
 import android.os.Build
-import android.os.Bundle
 import android.util.Log
 import coil.ImageLoader
 import coil.ImageLoaderFactory
@@ -60,25 +58,6 @@ class App : Application(), ImageLoaderFactory {
         AppThemeManager.initialize(this)
         registerActivityLifecycleCallbacks(appLockManager)
         registerActivityLifecycleCallbacks(CascadeAnimations())
-        var startedActivities = 0
-        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
-            override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
-            override fun onActivityResumed(activity: Activity) = Unit
-            override fun onActivityPaused(activity: Activity) = Unit
-            override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
-            override fun onActivityDestroyed(activity: Activity) = Unit
-
-            override fun onActivityStarted(activity: Activity) {
-                startedActivities++
-            }
-
-            override fun onActivityStopped(activity: Activity) {
-                startedActivities = (startedActivities - 1).coerceAtLeast(0)
-                if (startedActivities == 0 && !activity.isChangingConfigurations) {
-                    downloads.pauseAll()
-                }
-            }
-        })
         applicationScope.launch {
             try {
                 AutomaticBackupScheduler.schedule(applicationContext)

@@ -1076,6 +1076,7 @@ object BookSources {
                 when {
                     name == "LunarX" -> LunarXSource()
                     name == "Lunox Scans" -> LunoxScansSource()
+                    name == "Wattpad" -> WattpadSource()
                     else -> when (hostId(url, name)) {
                         "novelphoenix_com" -> NovelPhoenixSource()
                         "novelfire_net" -> NovelFireSource()

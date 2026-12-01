@@ -38,7 +38,7 @@ class SourceManager(private val context: Context) {
         RoliaScanSource(),
         // Confirmed against the live site: WordPress + MangaThemesia (/manga/?order=update, chapters at /<slug>-chapter-N/)
         MangaThemesiaSource("KingOfShojo", "https://kingofshojo.com"),
-        NightScanSource(),
+            MadaraSource("MangaHot", "https://mangahot.org", mangaPath = "manga"),
         WitchToonsSource(),
         PhiliaScansSource(),
         RavenScansSource(),

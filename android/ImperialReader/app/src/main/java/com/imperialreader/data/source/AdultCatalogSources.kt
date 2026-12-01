@@ -476,12 +476,7 @@ class EHentaiSource : HttpSource() {
     }
 
     private fun isReaderImage(url: String): Boolean {
-        val uri = runCatching { URI(url) }.getOrNull() ?: return false
-        if (uri.scheme != "https" || uri.host.isNullOrBlank()) return false
-        if (uri.host.equals("ehgt.org", true)) return false
-        val path = uri.path.orEmpty()
-        return path.substringAfterLast('.').lowercase() in setOf("jpg", "jpeg", "png", "webp", "avif") &&
-            !path.contains(Regex("""(?i)(placeholder|loading|thumb|logo|avatar|blank)"""))
+        return isValidEHentaiReaderImageUrl(url)
     }
 
     private data class GalleryAddress(val url: String, val id: Long, val token: String)
@@ -493,4 +488,12 @@ class EHentaiSource : HttpSource() {
         const val METADATA_ATTEMPTS = 3
         const val METADATA_RETRY_DELAY_MS = 350L
     }
+}
+
+internal fun isValidEHentaiReaderImageUrl(url: String): Boolean {
+    val uri = runCatching { URI(url) }.getOrNull() ?: return false
+    if (uri.scheme != "https" || uri.host.isNullOrBlank()) return false
+    val path = uri.path.orEmpty()
+    return path.substringAfterLast('.').lowercase() in setOf("jpg", "jpeg", "png", "webp", "avif") &&
+        !path.contains(Regex("""(?i)(placeholder|loading|thumb|logo|avatar|blank)"""))
 }

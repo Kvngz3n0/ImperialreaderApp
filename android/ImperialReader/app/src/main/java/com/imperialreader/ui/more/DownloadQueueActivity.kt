@@ -16,11 +16,13 @@ import com.imperialreader.data.download.DownloadQueueItem
 import com.imperialreader.ui.details.MangaDetailsActivity
 import com.imperialreader.ui.theme.ThemedAppCompatActivity
 import com.imperialreader.util.app
+import com.imperialreader.util.toast
 import kotlinx.coroutines.launch
 
 class DownloadQueueActivity : ThemedAppCompatActivity() {
     private lateinit var summary: TextView
     private lateinit var pauseAll: Button
+    private lateinit var retryFailed: Button
     private lateinit var empty: TextView
     private lateinit var recycler: RecyclerView
     private lateinit var adapter: DownloadQueueAdapter
@@ -35,14 +37,13 @@ class DownloadQueueActivity : ThemedAppCompatActivity() {
         }
         summary = findViewById(R.id.downloadQueueSummary)
         pauseAll = findViewById(R.id.downloadQueuePauseAll)
+        retryFailed = findViewById(R.id.downloadQueueRetryFailed)
         empty = findViewById(R.id.downloadQueueEmpty)
         recycler = findViewById(R.id.downloadQueueList)
         adapter = DownloadQueueAdapter(
             onClick = { item -> item.mangaId?.let { startActivity(MangaDetailsActivity.intent(this, it)) } },
             onActions = ::showDownloadActions,
-            onPauseAllForEntry = { mangaId, allPaused ->
-                if (allPaused) app.downloads.resumeManga(mangaId) else app.downloads.pauseManga(mangaId)
-            }
+            onGroupActions = ::showGroupActions
         )
         recycler.layoutManager = LinearLayoutManager(this)
         recycler.adapter = adapter
@@ -50,6 +51,10 @@ class DownloadQueueActivity : ThemedAppCompatActivity() {
             val activeItems = queueItems.filter { it.chapterId != null && !it.failed }
             if (activeItems.isNotEmpty() && activeItems.all { it.paused }) app.downloads.resumeAll()
             else app.downloads.pauseAll()
+        }
+        retryFailed.setOnClickListener {
+            val count = app.downloads.retryAllFailed()
+            if (count > 0) toast("Retrying $count failed download(s)")
         }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -65,6 +70,7 @@ class DownloadQueueActivity : ThemedAppCompatActivity() {
         val waiting = chapters.count { !it.downloading && !it.failed }
         val paused = chapters.count { it.paused }
         val failed = chapters.count { it.failed }
+        retryFailed.visibility = if (failed > 0) View.VISIBLE else View.GONE
         summary.text = buildList {
             if (active > 0) add("$active downloading")
             if (waiting > 0) add("$waiting queued")
@@ -103,6 +109,32 @@ class DownloadQueueActivity : ThemedAppCompatActivity() {
                         .show()
                 }
             }
+            .show()
+    }
+
+    private fun showGroupActions(mangaId: Long, title: String, allPaused: Boolean, failedCount: Int) {
+        val actions = buildList<Pair<String, () -> Unit>> {
+            if (queueItems.any { it.mangaId == mangaId && it.chapterId != null && !it.failed }) {
+                add((if (allPaused) "Resume all for this entry" else "Pause all for this entry") to {
+                    if (allPaused) app.downloads.resumeManga(mangaId) else app.downloads.pauseManga(mangaId)
+                })
+            }
+            if (failedCount > 0) add("Retry all failed for this entry" to {
+                val count = app.downloads.retryFailedForManga(mangaId)
+                toast("Retrying $count failed download(s)")
+            })
+            add("Cancel all downloads from this entry" to {
+                MaterialAlertDialogBuilder(this@DownloadQueueActivity)
+                    .setTitle("Cancel all downloads from $title?")
+                    .setMessage("All queued, active, paused, and failed chapter downloads for this entry will be removed.")
+                    .setNegativeButton("Keep downloads", null)
+                    .setPositiveButton("Cancel all") { _, _ -> app.downloads.cancelAllForManga(mangaId) }
+                    .show()
+            })
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(title)
+            .setItems(actions.map { it.first }.toTypedArray()) { _, which -> actions[which].second() }
             .show()
     }
 }

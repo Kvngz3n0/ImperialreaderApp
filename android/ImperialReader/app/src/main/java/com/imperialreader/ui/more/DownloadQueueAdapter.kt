@@ -35,7 +35,7 @@ internal sealed interface QueueRow {
 internal class DownloadQueueAdapter(
     private val onClick: (DownloadQueueItem) -> Unit,
     private val onActions: (DownloadQueueItem) -> Unit,
-    private val onPauseAllForEntry: (mangaId: Long, allPaused: Boolean) -> Unit
+    private val onGroupActions: (mangaId: Long, title: String, allPaused: Boolean, failedCount: Int) -> Unit
 ) : ListAdapter<QueueRow, DownloadQueueAdapter.VH>(Diff) {
 
     private val expandedMangaIds = mutableSetOf<Long>()
@@ -99,7 +99,7 @@ internal class DownloadQueueAdapter(
         holder.progress.visibility = View.GONE
         holder.actions.visibility = View.VISIBLE
         holder.actions.setOnClickListener {
-            showGroupActions(holder.actions, group.mangaId, group.items.all { it.paused })
+            onGroupActions(group.mangaId, group.title, group.items.filterNot { it.failed }.all { it.paused }, failedCount)
         }
         holder.itemView.setPadding(
             holder.itemView.context.dp(16),
@@ -112,7 +112,7 @@ internal class DownloadQueueAdapter(
             submitQueue(queueItems)
         }
         holder.itemView.setOnLongClickListener {
-            showGroupActions(holder.itemView, group.mangaId, group.items.all { it.paused })
+            onGroupActions(group.mangaId, group.title, group.items.filterNot { it.failed }.all { it.paused }, failedCount)
             true
         }
     }
@@ -155,17 +155,6 @@ internal class DownloadQueueAdapter(
             holder.itemView.context.dp(8),
             holder.itemView.context.dp(8)
         )
-    }
-
-    private fun showGroupActions(anchor: View, mangaId: Long, allPaused: Boolean) {
-        PopupMenu(anchor.context, anchor).apply {
-            menu.add(if (allPaused) "Resume all for this entry" else "Pause all for this entry")
-            setOnMenuItemClickListener {
-                onPauseAllForEntry(mangaId, allPaused)
-                true
-            }
-            show()
-        }
     }
 
     private object Diff : DiffUtil.ItemCallback<QueueRow>() {

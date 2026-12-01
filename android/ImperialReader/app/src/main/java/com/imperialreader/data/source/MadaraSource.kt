@@ -6,6 +6,7 @@ import kotlinx.coroutines.CancellationException
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import org.json.JSONObject
 import java.io.IOException
 import java.net.URI
 import java.text.SimpleDateFormat
@@ -140,6 +141,35 @@ open class MadaraSource(
             }
         }
 
+        pageDoc?.let(::parseMadaraChapterReadMore)?.takeIf { it.offset < it.total }?.let { request ->
+            val response = try {
+                JSONObject(
+                    postString(
+                        "$baseUrl/wp-admin/admin-ajax.php",
+                        mapOf(
+                            "action" to "wp-manga-get-chapters",
+                            "manga_id" to request.mangaId,
+                            "offset" to request.offset.toString()
+                        ),
+                        ajaxHeaders
+                    )
+                )
+            } catch (e: CloudflareException) {
+                throw e
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw IOException("Madara could not load older chapters (${request.offset} of ${request.total})", e)
+            }
+            if (!response.optBoolean("success")) {
+                throw IOException("Madara rejected the request for older chapters")
+            }
+            val moreHtml = response.optJSONObject("data")?.optString("html").orEmpty()
+            if (moreHtml.isNotBlank()) {
+                elements = elements + Jsoup.parse(moreHtml, mangaUrl).select("li.wp-manga-chapter")
+            }
+        }
+
         val chapters = elements.mapNotNull { li ->
             val a = li.selectFirst("a") ?: return@mapNotNull null
             val href = a.absUrl("href").ifBlank { absoluteUrl(a.attr("href")) }
@@ -194,4 +224,14 @@ open class MadaraSource(
         }
         return 0L
     }
+}
+
+internal data class MadaraChapterReadMore(val mangaId: String, val offset: Int, val total: Int)
+
+internal fun parseMadaraChapterReadMore(doc: Document): MadaraChapterReadMore? {
+    val button = doc.selectFirst(".chapter-readmore[data-manga-id]") ?: return null
+    val mangaId = button.attr("data-manga-id").takeIf { it.matches(Regex("""\d+""")) } ?: return null
+    val offset = button.attr("data-offset").toIntOrNull()?.takeIf { it >= 0 } ?: return null
+    val total = button.attr("data-total").toIntOrNull()?.takeIf { it > offset } ?: return null
+    return MadaraChapterReadMore(mangaId, offset, total)
 }

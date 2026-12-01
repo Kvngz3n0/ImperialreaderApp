@@ -20,6 +20,12 @@ import javax.crypto.spec.SecretKeySpec
  */
 internal object HlsDownloader {
 
+    internal data class SubtitleRendition(val url: String, val label: String, val language: String?)
+    internal data class DownloadedSubtitle(val index: Int, val label: String, val language: String?, val bytes: ByteArray)
+
+    private data class Variant(val url: String, val subtitleGroup: String?)
+    private data class SubtitleSegment(val url: String, val durationMs: Long, val offsetMs: Long)
+
     fun isHlsUrl(url: String): Boolean =
         url.substringBefore('?').substringBefore('#').endsWith(".m3u8", ignoreCase = true)
 
@@ -40,13 +46,18 @@ internal object HlsDownloader {
         headers: Map<String, String>,
         openOutput: (extension: String) -> OutputStream,
         beforeSegment: suspend () -> Unit,
-        onProgress: (Int) -> Unit
+        onProgress: (Int) -> Unit,
+        onSubtitle: (DownloadedSubtitle) -> Unit = {}
     ) {
         var playlistUrl = url
         var text = fetchBytes(client, playlistUrl, headers).toString(Charsets.UTF_8)
         if (!text.trimStart().startsWith("#EXTM3U")) throw IOException("Not an HLS playlist")
+        var subtitles = emptyList<SubtitleRendition>()
         if (text.contains("#EXT-X-STREAM-INF")) {
-            playlistUrl = bestVariant(text, playlistUrl)
+            val master = text
+            val variant = bestVariant(master, playlistUrl)
+            playlistUrl = variant.url
+            subtitles = parseSubtitleRenditions(master, url, variant.subtitleGroup)
             text = fetchBytes(client, playlistUrl, headers).toString(Charsets.UTF_8)
         }
 
@@ -95,22 +106,142 @@ internal object HlsDownloader {
                 onProgress((index + 1) * 100 / segments.size)
             }
         }
+        subtitles.forEachIndexed { index, subtitle ->
+            try {
+                val bytes = downloadSubtitle(client, subtitle.url, headers)
+                if (bytes.isNotEmpty()) onSubtitle(DownloadedSubtitle(index + 1, subtitle.label, subtitle.language, bytes))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // A missing sidecar subtitle must not invalidate an otherwise complete video download.
+            }
+        }
     }
 
-    private fun bestVariant(master: String, base: String): String {
+    internal fun parseSubtitleRenditions(master: String, base: String, group: String?): List<SubtitleRendition> {
+        if (group.isNullOrBlank()) return emptyList()
+        return master.lineSequence().mapNotNull { raw ->
+            val line = raw.trim()
+            if (!line.startsWith("#EXT-X-MEDIA:")) return@mapNotNull null
+            val values = attrs(line.substringAfter(':'))
+            if (!values["TYPE"].equals("SUBTITLES", ignoreCase = true) || values["GROUP-ID"] != group) {
+                return@mapNotNull null
+            }
+            val rawUrl = values["URI"]?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+            val language = values["LANGUAGE"]?.takeIf(String::isNotBlank)
+            val label = values["NAME"]?.takeIf(String::isNotBlank) ?: language ?: "Subtitle"
+            SubtitleRendition(resolve(base, rawUrl), label, language)
+        }.distinctBy { it.url }.toList()
+    }
+
+    internal fun mergeWebVttSegments(segments: List<Pair<Long, String>>): ByteArray {
+        val output = StringBuilder("WEBVTT\n\n")
+        var cueCount = 0
+        for ((playlistOffset, source) in segments) {
+            val timestampMap = Regex("""X-TIMESTAMP-MAP=LOCAL:([^,\s]+),MPEGTS:(\d+)""")
+                .find(source)
+            val offset = timestampMap?.let { match ->
+                val local = parseVttTime(match.groupValues[1]) ?: 0L
+                (match.groupValues[2].toLongOrNull() ?: 0L) * 1000L / 90_000L - local
+            } ?: playlistOffset
+            val lines = source.replace("\r", "").lines()
+            var index = 0
+            while (index < lines.size) {
+                if ("-->" !in lines[index]) {
+                    index++
+                    continue
+                }
+                val timing = lines[index].split("-->", limit = 2)
+                if (timing.size != 2) {
+                    index++
+                    continue
+                }
+                val startText = timing[0].trim()
+                val endAndSettings = timing[1].trim()
+                val endText = endAndSettings.substringBefore(' ')
+                val startMs = parseVttTime(startText)
+                val endMs = parseVttTime(endText)
+                if (startMs == null || endMs == null) {
+                    index++
+                    continue
+                }
+                val cueStart = (startMs + offset).coerceAtLeast(0L)
+                val cueEnd = (endMs + offset).coerceAtLeast(cueStart)
+                output.append(formatVttTime(cueStart)).append(" --> ").append(formatVttTime(cueEnd))
+                endAndSettings.substringAfter(' ', "").takeIf(String::isNotBlank)?.let { output.append(' ').append(it) }
+                output.append('\n')
+                cueCount++
+                index++
+                while (index < lines.size && lines[index].isNotBlank()) {
+                    output.append(lines[index]).append('\n')
+                    index++
+                }
+                output.append('\n')
+            }
+        }
+        return if (cueCount == 0) ByteArray(0) else output.toString().toByteArray(Charsets.UTF_8)
+    }
+
+    private fun parseVttTime(value: String): Long? {
+        val parts = value.split(':')
+        if (parts.size !in 2..3) return null
+        val seconds = parts.last().split('.', limit = 2)
+        val wholeSeconds = seconds[0].toLongOrNull() ?: return null
+        val millis = seconds.getOrNull(1)?.padEnd(3, '0')?.take(3)?.toLongOrNull() ?: 0L
+        val minutes = parts[parts.lastIndex - 1].toLongOrNull() ?: return null
+        val hours = if (parts.size == 3) parts[0].toLongOrNull() ?: return null else 0L
+        return ((hours * 60L + minutes) * 60L + wholeSeconds) * 1000L + millis
+    }
+
+    private fun formatVttTime(milliseconds: Long): String {
+        val hours = milliseconds / 3_600_000L
+        val minutes = milliseconds / 60_000L % 60L
+        val seconds = milliseconds / 1_000L % 60L
+        val millis = milliseconds % 1_000L
+        return "%02d:%02d:%02d.%03d".format(hours, minutes, seconds, millis)
+    }
+
+    private suspend fun downloadSubtitle(client: OkHttpClient, url: String, headers: Map<String, String>): ByteArray {
+        val playlist = fetchBytes(client, url, headers).toString(Charsets.UTF_8)
+        if (!playlist.trimStart().startsWith("#EXTM3U")) return playlist.toByteArray(Charsets.UTF_8)
+        var nextDuration = 0L
+        var offset = 0L
+        val segments = mutableListOf<SubtitleSegment>()
+        for (raw in playlist.lineSequence()) {
+            val line = raw.trim()
+            when {
+                line.startsWith("#EXTINF:") -> {
+                    nextDuration = (line.substringAfter(':').substringBefore(',').toDoubleOrNull()?.times(1000))?.toLong() ?: 0L
+                }
+                line.isNotBlank() && !line.startsWith("#") -> {
+                    segments += SubtitleSegment(resolve(url, line), nextDuration, offset)
+                    offset += nextDuration
+                    nextDuration = 0L
+                }
+            }
+        }
+        if (segments.isEmpty()) return ByteArray(0)
+        val contents = segments.map { segment ->
+            segment.offsetMs to fetchBytes(client, segment.url, headers).toString(Charsets.UTF_8)
+        }
+        return mergeWebVttSegments(contents)
+    }
+
+    private fun bestVariant(master: String, base: String): Variant {
         val lines = master.lines().map { it.trim() }
         var bestBandwidth = -1L
-        var bestUrl: String? = null
+        var best: Variant? = null
         for (i in lines.indices) {
             if (!lines[i].startsWith("#EXT-X-STREAM-INF:")) continue
-            val bandwidth = attrs(lines[i].substringAfter(':'))["BANDWIDTH"]?.toLongOrNull() ?: 0L
+            val variant = attrs(lines[i].substringAfter(':'))
+            val bandwidth = variant["BANDWIDTH"]?.toLongOrNull() ?: 0L
             val uri = lines.drop(i + 1).firstOrNull { it.isNotEmpty() && !it.startsWith("#") } ?: continue
             if (bandwidth > bestBandwidth) {
                 bestBandwidth = bandwidth
-                bestUrl = resolve(base, uri)
+                best = Variant(resolve(base, uri), variant["SUBTITLES"])
             }
         }
-        return bestUrl ?: throw IOException("No playable variant in the master playlist")
+        return best ?: throw IOException("No playable variant in the master playlist")
     }
 
     private fun ivBytes(iv: String?, sequence: Long): ByteArray {

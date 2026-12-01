@@ -7,7 +7,9 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
@@ -32,9 +34,12 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.ConcatAdapter
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.chip.Chip
@@ -63,6 +68,7 @@ import com.imperialreader.ui.reader.GalleryPageSaver
 import com.imperialreader.ui.reader.ReaderActivity
 import com.imperialreader.ui.webview.WebViewActivity
 import com.imperialreader.util.app
+import com.imperialreader.util.dp
 import com.imperialreader.util.relativeTime
 import com.imperialreader.util.statusLabel
 import com.imperialreader.util.toast
@@ -194,6 +200,61 @@ class MangaDetailsActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity
         )
         recycler.layoutManager = LinearLayoutManager(this)
         recycler.adapter = ConcatAdapter(headerAdapter, chapterAdapter)
+        ItemTouchHelper(object : ItemTouchHelper.SimpleCallback(0, ItemTouchHelper.LEFT or ItemTouchHelper.RIGHT) {
+            private val background = Paint(Paint.ANTI_ALIAS_FLAG)
+            private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 14f * resources.displayMetrics.density
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+            }
+
+            override fun getSwipeDirs(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder): Int =
+                if (!chapterSelectionMode && viewHolder.bindingAdapter === chapterAdapter) {
+                    super.getSwipeDirs(recyclerView, viewHolder)
+                } else 0
+
+            override fun onMove(
+                recyclerView: RecyclerView,
+                viewHolder: RecyclerView.ViewHolder,
+                target: RecyclerView.ViewHolder
+            ): Boolean = false
+
+            override fun onSwiped(viewHolder: RecyclerView.ViewHolder, direction: Int) {
+                val holder = viewHolder as? ChapterAdapter.VH
+                val row = holder?.let { chapterAdapter.currentList.getOrNull(it.bindingAdapterPosition) }
+                if (row == null) {
+                    recycler.adapter?.notifyItemChanged(viewHolder.absoluteAdapterPosition)
+                    return
+                }
+                lifecycleScope.launch {
+                    if (direction == ItemTouchHelper.LEFT) app.db.chapterDao().setBookmark(row.chapter.id, true)
+                    else app.db.chapterDao().setRead(listOf(row.chapter.id), true)
+                }
+            }
+
+            override fun onChildDraw(
+                canvas: Canvas,
+                recyclerView: RecyclerView,
+                viewHolder: RecyclerView.ViewHolder,
+                dX: Float,
+                dY: Float,
+                actionState: Int,
+                isCurrentlyActive: Boolean
+            ) {
+                val item = viewHolder.itemView
+                if (dX > 0f) {
+                    background.color = 0xFF2E7D32.toInt()
+                    canvas.drawRect(item.left.toFloat(), item.top.toFloat(), item.left + dX, item.bottom.toFloat(), background)
+                    canvas.drawText("MARK AS READ", item.left + dp(16).toFloat(), item.top + item.height / 2f, label)
+                } else if (dX < 0f) {
+                    background.color = 0xFF546E7A.toInt()
+                    canvas.drawRect(item.right + dX, item.top.toFloat(), item.right.toFloat(), item.bottom.toFloat(), background)
+                    val text = "BOOKMARK"
+                    canvas.drawText(text, item.right - dp(16).toFloat() - label.measureText(text), item.top + item.height / 2f, label)
+                }
+                super.onChildDraw(canvas, recyclerView, viewHolder, dX, dY, actionState, isCurrentlyActive)
+            }
+        }).attachToRecyclerView(recycler)
 
         swipe.setOnRefreshListener { refresh() }
         fab.setOnClickListener {
@@ -761,7 +822,15 @@ class MangaDetailsActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity
         MaterialAlertDialogBuilder(this)
             .setTitle("Delete ${downloaded.size} downloaded chapter(s)?")
             .setPositiveButton("Delete") { _, _ ->
-                lifecycleScope.launch { downloaded.forEach { app.downloads.deleteDownload(m, it) } }
+                lifecycleScope.launch {
+                    try {
+                        withContext(Dispatchers.IO) { downloaded.forEach { app.downloads.deleteDownload(m, it) } }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        toast("Could not delete downloads: ${e.message}")
+                    }
+                }
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -780,7 +849,7 @@ class MangaDetailsActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity
             .setPositiveButton("Delete") { _, _ ->
                 lifecycleScope.launch {
                     try {
-                        downloaded.forEach { app.downloads.deleteDownload(m, it) }
+                        withContext(Dispatchers.IO) { downloaded.forEach { app.downloads.deleteDownload(m, it) } }
                         clearChapterSelection()
                     } catch (e: CancellationException) {
                         throw e
@@ -801,7 +870,15 @@ class MangaDetailsActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity
                 .setTitle("Delete download?")
                 .setMessage(row.chapter.name)
                 .setPositiveButton("Delete") { _, _ ->
-                    lifecycleScope.launch { app.downloads.deleteDownload(m, row.chapter) }
+                    lifecycleScope.launch {
+                        try {
+                            withContext(Dispatchers.IO) { app.downloads.deleteDownload(m, row.chapter) }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            toast("Could not delete download: ${e.message}")
+                        }
+                    }
                 }
                 .setNegativeButton("Cancel", null)
                 .show()

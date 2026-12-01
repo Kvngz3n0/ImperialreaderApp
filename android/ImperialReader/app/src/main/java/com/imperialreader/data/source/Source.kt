@@ -29,11 +29,18 @@ data class SChapter(
 
 data class MangasPage(val mangas: List<SManga>, val hasNextPage: Boolean)
 
+data class SubtitleTrack(
+    val url: String,
+    val label: String,
+    val language: String? = null
+)
+
 /** Page image URLs plus the headers needed to load them (they can differ per chapter for combined titles). */
 data class ChapterPages(
     val urls: List<String>,
     val headers: Map<String, String>,
-    val audioUrl: String? = null
+    val audioUrl: String? = null,
+    val subtitles: List<SubtitleTrack> = emptyList()
 )
 
 /** One way to watch an episode (e.g. a SUB or DUB server). The stream is only resolved when the option is picked. */

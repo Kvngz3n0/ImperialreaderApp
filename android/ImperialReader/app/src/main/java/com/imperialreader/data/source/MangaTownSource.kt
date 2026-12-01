@@ -2,7 +2,13 @@ package com.imperialreader.data.source
 
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.io.IOException
+import java.net.URI
 
 class MangaTownSource : HttpSource() {
     override val id = "mangatown_mobile"
@@ -39,7 +45,21 @@ class MangaTownSource : HttpSource() {
 
     override suspend fun getPages(chapter: SChapter): List<String> {
         val doc = Jsoup.parse(getString(chapter.url), chapter.url)
-        val pages = doc.select("img.image").mapNotNull { secureImage(lazyImage(it)) }.distinct()
+        val firstDoc = doc
+        val pageUrls = parsePageUrls(chapter.url, doc)
+        val limit = Semaphore(5)
+        val pages = coroutineScope {
+            pageUrls.mapIndexed { index, url ->
+                async {
+                    limit.withPermit {
+                        val doc = if (index == 0) firstDoc else Jsoup.parse(getString(url), url)
+                        doc.selectFirst("img#image[src], img.image[src], img.reader-main-img[src]")
+                            ?.let { secureImage(lazyImage(it)) }
+                            ?: throw IOException("MangaTown returned no image for page ${index + 1} of ${chapter.name}")
+                    }
+                }
+            }.awaitAll()
+        }.distinct()
         if (pages.isEmpty()) throw IOException("MangaTown returned no pages for ${chapter.name}")
         return pages
     }
@@ -70,6 +90,23 @@ class MangaTownSource : HttpSource() {
                     ?: return@mapNotNull null
                 SChapter(href, "Chapter $number", chapterNumber = number.toFloatOrNull() ?: -1f)
             }.distinctBy { it.url }
+        }
+
+        internal fun parsePageUrls(chapterUrl: String, doc: Document): List<String> {
+            val base = runCatching { URI(chapterUrl) }.getOrNull() ?: return emptyList()
+            val chapterPath = base.path.orEmpty().trimEnd('/')
+                .replace(Regex("""/\d+\.html$"""), "")
+            if (!chapterPath.matches(Regex("""/manga/[^/]+/c\d+(?:\.\d+)?"""))) return emptyList()
+            val pages = sortedMapOf<Int, String>(1 to base.resolve("$chapterPath/").toString())
+            doc.select("a[href]").forEach { link ->
+                val uri = runCatching { URI(link.absUrl("href")) }.getOrNull() ?: return@forEach
+                if (!uri.host.equals(base.host, ignoreCase = true)) return@forEach
+                val match = Regex("""^${Regex.escape(chapterPath)}/(\d+)\.html$""").matchEntire(uri.path.orEmpty())
+                    ?: return@forEach
+                val number = match.groupValues[1].toIntOrNull()?.takeIf { it > 0 } ?: return@forEach
+                pages.putIfAbsent(number, uri.toString())
+            }
+            return pages.values.toList()
         }
     }
 }

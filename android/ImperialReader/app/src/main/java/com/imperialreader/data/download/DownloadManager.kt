@@ -274,6 +274,26 @@ class DownloadManager(private val ctx: Context) {
         }
     }
 
+    fun retryFailedForManga(mangaId: Long): Int = retryFailedTasks { it.task.manga.id == mangaId }
+
+    fun retryAllFailed(): Int = retryFailedTasks { true }
+
+    @Synchronized
+    private fun retryFailedTasks(shouldRetry: (FailedTask) -> Boolean): Int {
+        val retry = failedTasks.values.filter(shouldRetry)
+        retry.forEach { failed ->
+            val id = failed.task.chapter.id
+            failedTasks.remove(id)
+            pausedChapterIds -= id
+            pauseGates.remove(id)?.complete(Unit)
+            _progress.value = _progress.value + (id to 0)
+            queue.addLast(failed.task)
+        }
+        publishQueueLocked()
+        startWorker()
+        return retry.size
+    }
+
     fun cancelChapter(chapterId: Long) {
         val calls = synchronized(this) {
             val removedQueued = queue.removeAll { it.chapter.id == chapterId }
@@ -485,7 +505,7 @@ class DownloadManager(private val ctx: Context) {
         baseName: String
     ) {
         val chapterId = task.chapter.id
-        var created: DocumentFile? = null
+        val created = mutableListOf<DocumentFile>()
         try {
             HlsDownloader.download(
                 client = ctx.app.network.client,
@@ -494,15 +514,24 @@ class DownloadManager(private val ctx: Context) {
                 openOutput = { ext ->
                     val file = dir.createFile(if (ext == "ts") "video/mp2t" else mimeForExt(ext), "$baseName.$ext")
                         ?: throw IOException("Cannot create file")
-                    created = file
+                    created += file
                     ctx.contentResolver.openOutputStream(file.uri, "w")
                         ?: throw IOException("Cannot open file for writing")
                 },
                 beforeSegment = { awaitIfResumed(chapterId) },
-                onProgress = { setProgress(chapterId, it) }
+                onProgress = { setProgress(chapterId, it) },
+                onSubtitle = { subtitle ->
+                    val language = subtitle.language?.replace(Regex("[^A-Za-z0-9_-]"), "")?.take(16) ?: "und"
+                    val file = dir.createFile("text/vtt", "$baseName.subtitle-${subtitle.index}-$language.vtt")
+                        ?: throw IOException("Cannot create subtitle file")
+                    created += file
+                    val output = ctx.contentResolver.openOutputStream(file.uri, "w")
+                        ?: throw IOException("Cannot open subtitle file for writing")
+                    output.use { it.write(subtitle.bytes) }
+                }
             )
         } catch (e: Exception) {
-            created?.delete()
+            created.forEach(DocumentFile::delete)
             throw e
         }
     }

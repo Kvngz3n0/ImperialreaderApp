@@ -313,8 +313,11 @@ class MangaRepository(private val ctx: Context) {
         if (ctx.app.prefs.incognito) return
         db.withTransaction {
             val mangaId = db.chapterDao().getById(chapterId)?.mangaId ?: return@withTransaction
-            db.historyDao().deleteForManga(mangaId)
-            db.historyDao().upsert(HistoryEntity(chapterId = chapterId, lastRead = System.currentTimeMillis()))
+            val history = db.historyDao()
+            if (history.latestForManga(mangaId)?.chapterId != chapterId) {
+                history.deleteForManga(mangaId)
+            }
+            history.upsert(HistoryEntity(chapterId = chapterId, lastRead = System.currentTimeMillis()))
         }
     }
 

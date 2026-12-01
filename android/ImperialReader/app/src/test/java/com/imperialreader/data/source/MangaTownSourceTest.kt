@@ -1,5 +1,6 @@
 package com.imperialreader.data.source
 
+import org.jsoup.Jsoup
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -26,5 +27,26 @@ class MangaTownSourceTest {
         val chapters = MangaTownSource.parseChapters(html, "https://m.mangatown.com/manga/example")
         assertEquals(listOf(12.5f, 1f), chapters.map { it.chapterNumber })
         assertEquals("https://m.mangatown.com/manga/example/c12.5/", chapters.first().url)
+    }
+
+    @Test
+    fun parsesReaderPagesInNumericOrder() {
+        val html = """
+            <a href="/manga/example/c117/10.html">10</a>
+            <a href="/manga/example/c117/2.html">2</a>
+            <a href="/manga/other/c1/1.html">Other chapter</a>
+        """.trimIndent()
+
+        assertEquals(
+            listOf(
+                "https://m.mangatown.com/manga/example/c117/",
+                "https://m.mangatown.com/manga/example/c117/2.html",
+                "https://m.mangatown.com/manga/example/c117/10.html"
+            ),
+            MangaTownSource.parsePageUrls(
+                "https://m.mangatown.com/manga/example/c117/",
+                Jsoup.parse(html, "https://m.mangatown.com/manga/example/c117/")
+            )
+        )
     }
 }
