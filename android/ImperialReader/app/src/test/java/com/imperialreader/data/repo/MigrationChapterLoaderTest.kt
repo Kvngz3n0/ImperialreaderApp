@@ -25,6 +25,7 @@ class MigrationChapterLoaderTest {
         override val lang = "en"
         override val baseUrl = "https://example.test"
         val requests = AtomicInteger()
+        val chapterRequests = AtomicInteger()
         val active = AtomicInteger()
         val peak = AtomicInteger()
         var fail = false
@@ -40,7 +41,10 @@ class MigrationChapterLoaderTest {
                 active.decrementAndGet()
             }
         }
-        override suspend fun getChapters(manga: SManga) = listOf(SChapter("${manga.url}/1", "Chapter 1"))
+        override suspend fun getChapters(manga: SManga): List<SChapter> {
+            chapterRequests.incrementAndGet()
+            return listOf(SChapter("${manga.url}/1", "Chapter 1"))
+        }
         override suspend fun getPopular(page: Int) = MangasPage(emptyList(), false)
         override suspend fun getLatest(page: Int) = getPopular(page)
         override suspend fun search(query: String, page: Int) = getPopular(page)
@@ -55,11 +59,12 @@ class MigrationChapterLoaderTest {
             var now = 0L
             val loader = MigrationChapterLoader(scope) { now }
             val source = FakeSource("one")
-            val manga = SManga("a", "A")
+            val manga = SManga("https://example.test/a?utm_source=feed", "A")
             (1..8).map { async { loader.load(source, manga) } }.awaitAll()
             assertEquals(1, source.requests.get())
-            loader.load(source, manga)
+            loader.load(source, SManga("http://www.example.test/a/", "A"))
             assertEquals(1, source.requests.get())
+            assertEquals(1, source.chapterRequests.get())
             listOf(async { loader.load(source, SManga("b", "B")) },
                 async { loader.load(source, SManga("c", "C")) }).awaitAll()
             assertEquals(1, source.peak.get())
@@ -87,26 +92,27 @@ class MigrationChapterLoaderTest {
             source.fail = false
             assertEquals(1, loader.load(source, SManga("a", "A")).size)
             assertEquals(2, source.requests.get())
+            assertEquals(1, source.chapterRequests.get())
         } finally {
             scope.cancel()
         }
+    }
 
-        @Test
-        fun cancellingOneWaiterDoesNotCancelSharedRequest() = runBlocking {
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            try {
-                val source = FakeSource("one")
-                val loader = MigrationChapterLoader(scope)
-                val manga = SManga("a", "A")
-                val first = async { loader.load(source, manga) }
-                while (source.requests.get() == 0) delay(1)
-                val second = async { loader.load(source, manga) }
-                first.cancelAndJoin()
-                assertEquals(1, second.await().size)
-                assertEquals(1, source.requests.get())
-            } finally {
-                scope.cancel()
-            }
+    @Test
+    fun cancellingOneWaiterDoesNotCancelSharedRequest() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val source = FakeSource("one")
+            val loader = MigrationChapterLoader(scope)
+            val manga = SManga("a", "A")
+            val first = async { loader.load(source, manga) }
+            while (source.requests.get() == 0) delay(1)
+            val second = async { loader.load(source, manga) }
+            first.cancelAndJoin()
+            assertEquals(1, second.await().size)
+            assertEquals(1, source.requests.get())
+        } finally {
+            scope.cancel()
         }
     }
 }

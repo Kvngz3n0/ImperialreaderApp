@@ -22,23 +22,38 @@ data class MangaMigrationOptions(
 
 class MangaMigrationManager(private val repo: MangaRepository) {
 
-    suspend fun migrate(
+    internal suspend fun migrate(
         from: MangaEntity,
         target: SManga,
         targetSourceId: String,
         combinedMembers: List<CombinedSource.Member>? = null,
         options: MangaMigrationOptions = MangaMigrationOptions(),
-        replaceOriginal: Boolean = false
+        replaceOriginal: Boolean = false,
+        preparedTarget: MigrationChapterLoader.Snapshot? = null
     ): MangaMigrationResult = withContext(Dispatchers.IO) {
         val app = com.imperialreader.App.instance
         val dao = app.db.mangaDao()
-        val destination = if (combinedMembers != null) {
-            repo.getOrCreateCombined(from.title, combinedMembers, target.thumbnailUrl)
+        val destination = if (preparedTarget != null) {
+            app.db.withTransaction {
+                val preparedDestination = if (combinedMembers != null) {
+                    repo.getOrCreateCombined(from.title, combinedMembers, target.thumbnailUrl)
+                } else {
+                    repo.getOrCreate(targetSourceId, preparedTarget.details)
+                }
+                repo.syncChapters(preparedDestination.id, preparedTarget.chapters, trackUpdates = true)
+                preparedDestination
+            }
         } else {
-            repo.getOrCreate(targetSourceId, target)
+            if (combinedMembers != null) {
+                repo.getOrCreateCombined(from.title, combinedMembers, target.thumbnailUrl)
+            } else {
+                repo.getOrCreate(targetSourceId, target)
+            }
         }
 
-        repo.refresh(destination)
+        if (preparedTarget == null) {
+            repo.refresh(destination)
+        }
         val refreshed = dao.getById(destination.id)
             ?: throw IllegalStateException("Migrated entry disappeared")
         val oldChapters = app.db.chapterDao().getAll(from.id)
@@ -82,7 +97,9 @@ class MangaMigrationManager(private val repo: MangaRepository) {
                         from.categoryId.takeIf { it != 0L } ?: latest.categoryId
                     } else {
                         latest.categoryId
-                    }
+                    },
+                    initialized = true,
+                    lastUpdate = System.currentTimeMillis()
                 )
             )
             if (options.readerSettings) {

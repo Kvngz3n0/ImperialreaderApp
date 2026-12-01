@@ -3,8 +3,6 @@ package com.imperialreader.data.repo
 import android.content.Context
 import android.util.Log
 import androidx.room.withTransaction
-import com.imperialreader.data.db.ChapterEntity
-import com.imperialreader.data.db.ChapterMetadataUpdate
 import com.imperialreader.data.db.HistoryEntity
 import com.imperialreader.data.db.LOCAL_SOURCE_ID
 import com.imperialreader.data.db.MangaEntity
@@ -16,7 +14,6 @@ import com.imperialreader.data.source.normalizeTitle
 import com.imperialreader.data.storage.LocalScanner
 import com.imperialreader.data.update.LibraryRefreshConcurrencyController
 import com.imperialreader.util.app
-import com.imperialreader.util.parseChapterNumber
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -34,47 +31,61 @@ class MangaRepository(private val ctx: Context) {
     private val automaticRefreshMutex = Mutex()
 
     /** Returns the stored row for a source entry, creating a (non-library) row if needed. */
-    suspend fun getOrCreate(sourceId: String, s: SManga): MangaEntity {
+    suspend fun getOrCreate(sourceId: String, s: SManga): MangaEntity = db.withTransaction {
         val dao = db.mangaDao()
-        // Same entry reached through a slightly different URL (http/https, www, trailing slash) = same row.
-        val wanted = canonicalUrl(s.url)
-        val existing = dao.find(sourceId, s.url)
-            ?: dao.getBySource(sourceId).firstOrNull { canonicalUrl(it.url) == wanted }
+        val existing = dao.find(sourceId, s.url) ?: dao.getBySource(sourceId).firstOrNull {
+            MigrationEntryIdentity.matches(sourceId, s, it)
+        }
         if (existing != null) {
-            // newer data overwrites the old row instead of creating a second copy
             val updated = existing.copy(
-                url = s.url,
                 title = s.title.ifBlank { existing.title },
+                author = existing.author ?: s.author,
+                artist = existing.artist ?: s.artist,
+                description = existing.description ?: s.description,
+                genre = existing.genre ?: s.genre,
+                status = s.status.takeIf { it != 0 } ?: existing.status,
                 coverUrl = s.thumbnailUrl ?: existing.coverUrl
             )
             if (updated != existing) dao.update(updated)
-            return updated
+            return@withTransaction updated
         }
-        dao.insert(
+        val id = dao.insert(
             MangaEntity(
                 source = sourceId, url = s.url, title = s.title, author = s.author, artist = s.artist,
                 description = s.description, genre = s.genre, status = s.status, coverUrl = s.thumbnailUrl
             )
         )
-        return dao.find(sourceId, s.url)!!
+        if (id > 0) return@withTransaction dao.getById(id)!!
+        dao.getBySource(sourceId).firstOrNull { MigrationEntryIdentity.matches(sourceId, s, it) }
+            ?: throw IOException("Could not create or find ${s.title} in ${sourceId}")
     }
 
     /**
      * One library entry that merges the same title from several sources. Identity = normalised title,
      * so later searches that find extra sources simply add them to the existing entry.
      */
-    suspend fun getOrCreateCombined(title: String, members: List<CombinedSource.Member>, coverUrl: String?): MangaEntity {
+    suspend fun getOrCreateCombined(
+        title: String, members: List<CombinedSource.Member>, coverUrl: String?
+    ): MangaEntity = db.withTransaction {
         val dao = db.mangaDao()
-        val key = normalizeTitle(title)
-        val existing = dao.getCombined().firstOrNull { normalizeTitle(it.title) == key }
+        val incoming = members.distinctBy(MigrationEntryIdentity::memberKey)
+        val keys = incoming.mapTo(HashSet(), MigrationEntryIdentity::memberKey)
+        val existing = dao.getCombined().firstOrNull { row ->
+            CombinedSource.decode(row.url).any { MigrationEntryIdentity.memberKey(it) in keys }
+        }
         if (existing != null) {
-            val union = CombinedSource.decode(existing.url) + members
+            val union = (CombinedSource.decode(existing.url) + incoming)
+                .distinctBy(MigrationEntryIdentity::memberKey)
             val updated = existing.copy(url = CombinedSource.encode(union), coverUrl = existing.coverUrl ?: coverUrl)
             if (updated != existing) dao.update(updated)
-            return updated
+            return@withTransaction updated
         }
-        dao.insert(MangaEntity(source = CombinedSource.ID, url = CombinedSource.encode(members), title = title, coverUrl = coverUrl))
-        return dao.getCombined().first { normalizeTitle(it.title) == key }
+        val encoded = CombinedSource.encode(incoming)
+        val id = dao.insert(MangaEntity(source = CombinedSource.ID, url = encoded, title = title, coverUrl = coverUrl))
+        if (id > 0) return@withTransaction dao.getById(id)!!
+        dao.getCombined().firstOrNull { row ->
+            CombinedSource.decode(row.url).any { MigrationEntryIdentity.memberKey(it) in keys }
+        } ?: throw IOException("Could not create or find combined entry '$title'")
     }
 
     /** Library entries with the same title coming from a different source/row. */
@@ -138,10 +149,8 @@ class MangaRepository(private val ctx: Context) {
                 description = details.description ?: manga.description,
                 genre = details.genre ?: manga.genre,
                 coverUrl = details.coverUrl ?: manga.coverUrl,
-                initialized = true,
-                lastUpdate = System.currentTimeMillis()
+                initialized = true
             )
-            db.mangaDao().update(updatedManga)
             val sourceChapters = runRefreshOperation(refreshController, manga.source, "chapters") {
                 bookSource.chapters(details)
             }
@@ -160,7 +169,20 @@ class MangaRepository(private val ctx: Context) {
                         chapterNumber = index + 1f
                     )
                 }
-            return syncChapters(updatedManga.id, chapters, trackUpdates = true)
+            val added = syncChapters(updatedManga.id, chapters, trackUpdates = true)
+                val latest = db.mangaDao().getById(updatedManga.id) ?: updatedManga
+                db.mangaDao().update(
+                    latest.copy(
+                        author = updatedManga.author,
+                        artist = updatedManga.artist,
+                        description = updatedManga.description,
+                        genre = updatedManga.genre,
+                        coverUrl = updatedManga.coverUrl,
+                        initialized = true,
+                        lastUpdate = System.currentTimeMillis()
+                )
+                )
+            return added
         }
         val source = ctx.app.sources.get(manga.source)
             ?: throw IOException("Source '${manga.source}' is not available")
@@ -175,18 +197,15 @@ class MangaRepository(private val ctx: Context) {
                 source.getMangaDetails(input)
             }
         }
-        db.mangaDao().update(
-            manga.copy(
-                title = details.title.ifBlank { manga.title },
-                author = details.author ?: manga.author,
-                artist = details.artist ?: manga.artist,
-                description = details.description ?: manga.description,
-                genre = details.genre ?: manga.genre,
-                status = details.status,
-                coverUrl = details.thumbnailUrl ?: manga.coverUrl,
-                initialized = true,
-                lastUpdate = System.currentTimeMillis()
-            )
+        val updatedManga = manga.copy(
+            title = details.title.ifBlank { manga.title },
+            author = details.author ?: manga.author,
+            artist = details.artist ?: manga.artist,
+            description = details.description ?: manga.description,
+            genre = details.genre ?: manga.genre,
+            status = details.status,
+            coverUrl = details.thumbnailUrl ?: manga.coverUrl,
+            initialized = true
         )
         val chapters = if (refreshController != null && source is CombinedSource) {
             source.getChaptersForLibraryRefresh(details, refreshController)
@@ -201,7 +220,22 @@ class MangaRepository(private val ctx: Context) {
         if (chapters.any { it.name.isBlank() || it.url.isBlank() }) {
             throw IOException("${source.name} returned invalid chapter entries; the existing chapter list was kept")
         }
-        return syncChapters(manga.id, chapters, trackUpdates = true)
+        val added = syncChapters(manga.id, chapters, trackUpdates = true)
+        val latest = db.mangaDao().getById(manga.id) ?: updatedManga
+        db.mangaDao().update(
+            latest.copy(
+                title = updatedManga.title,
+                author = updatedManga.author,
+                artist = updatedManga.artist,
+                description = updatedManga.description,
+                genre = updatedManga.genre,
+                status = updatedManga.status,
+                coverUrl = updatedManga.coverUrl,
+                initialized = true,
+                lastUpdate = System.currentTimeMillis()
+            )
+        )
+        return added
     }
 
     /**
@@ -209,44 +243,17 @@ class MangaRepository(private val ctx: Context) {
      * [list] must be ordered newest first.
      */
     suspend fun syncChapters(mangaId: Long, list: List<SChapter>, trackUpdates: Boolean): Int {
-        val dao = db.chapterDao()
-        val existing = dao.getAll(mangaId)
-        val byUrl = existing.associateBy { it.url }
-        val firstSync = existing.isEmpty()
-        val now = System.currentTimeMillis()
-        val toInsert = mutableListOf<ChapterEntity>()
-        val toUpdate = mutableListOf<ChapterMetadataUpdate>()
-        list.distinctBy { it.url }.forEachIndexed { index, c ->
-            val number = if (c.chapterNumber >= 0f) c.chapterNumber else parseChapterNumber(c.name)
-            val old = byUrl[c.url]
-            if (old == null) {
-                toInsert.add(
-                    ChapterEntity(
-                        mangaId = mangaId, url = c.url, name = c.name, scanlator = c.scanlator,
-                        dateUpload = c.dateUpload,
-                        dateFetch = if (firstSync || !trackUpdates) 0L else now,
-                        chapterNumber = number, sourceOrder = index
-                    )
-                )
-            } else {
-                toUpdate.add(
-                    ChapterMetadataUpdate(
-                        id = old.id,
-                        sourceOrder = index,
-                        name = c.name,
-                        dateUpload = c.dateUpload,
-                        chapterNumber = number,
-                        scanlator = c.scanlator
-                    )
-                )
+        return db.withTransaction {
+            val chapterDao = db.chapterDao()
+            val existing = chapterDao.getAll(mangaId)
+            val plan = ChapterSyncPlanner.plan(mangaId, existing, list, trackUpdates, System.currentTimeMillis())
+            if (plan.insert.isNotEmpty()) chapterDao.insertAll(plan.insert)
+            if (plan.update.isNotEmpty()) chapterDao.updateMetadata(plan.update)
+            if (plan.sourceUrls.isNotEmpty() && db.mangaDao().getById(mangaId)?.source == LOCAL_SOURCE_ID) {
+                chapterDao.deleteMissingForManga(mangaId, plan.sourceUrls)
             }
+            if (plan.firstSync) 0 else plan.insert.size
         }
-        if (toInsert.isNotEmpty()) dao.insertAll(toInsert)
-        if (toUpdate.isNotEmpty()) dao.updateMetadata(toUpdate)
-        if (list.isNotEmpty() && db.mangaDao().getById(mangaId)?.source == LOCAL_SOURCE_ID) {
-            dao.deleteMissingForManga(mangaId, list.map { it.url }.distinct())
-        }
-        return if (firstSync) 0 else toInsert.size
     }
 
     /** Refreshes every online library entry while limiting source requests across nested sources. */
@@ -322,9 +329,6 @@ class MangaRepository(private val ctx: Context) {
             history.upsert(HistoryEntity(chapterId = chapterId, lastRead = System.currentTimeMillis()))
         }
     }
-
-    private fun canonicalUrl(url: String): String =
-        url.lowercase().substringAfter("://").removePrefix("www.").trimEnd('/')
 
     private companion object {
         const val TAG = "MangaRepository"

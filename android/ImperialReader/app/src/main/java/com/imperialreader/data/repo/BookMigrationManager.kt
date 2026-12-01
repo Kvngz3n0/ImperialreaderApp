@@ -5,6 +5,7 @@ import com.imperialreader.data.book.BookItem
 import com.imperialreader.data.book.BookSources
 import com.imperialreader.data.db.HistoryEntity
 import com.imperialreader.data.db.MangaEntity
+import com.imperialreader.data.source.SChapter
 import com.imperialreader.data.source.SManga
 import com.imperialreader.util.app
 import kotlinx.coroutines.Dispatchers
@@ -21,10 +22,23 @@ class BookMigrationManager(private val repo: MangaRepository) {
                 ?.takeIf { it.isWebNovel }
                 ?: throw IOException("The destination is not a web-novel source")
             val details = source.details(target)
+            val sourceChapters = source.chapters(details)
+            if (sourceChapters.isEmpty()) {
+                throw IOException("${source.name} returned no chapters; migration was not started")
+            }
+            if (sourceChapters.any { it.title.isBlank() || it.url.isBlank() }) {
+                throw IOException("${source.name} returned invalid chapters; migration was not started")
+            }
+            val chapters = sourceChapters.asReversed().mapIndexed { index, chapter ->
+                SChapter(
+                    url = chapter.url,
+                    name = chapter.title,
+                    chapterNumber = index + 1f
+                )
+            }
             val dao = app.db.mangaDao()
-            val existing = dao.find(source.id, details.id)
-            val destination = if (existing == null) {
-                val inserted = repo.getOrCreate(
+            val ready = app.db.withTransaction {
+                val destination = repo.getOrCreate(
                     source.id,
                     SManga(
                         url = details.id,
@@ -36,35 +50,37 @@ class BookMigrationManager(private val repo: MangaRepository) {
                         genre = details.genre
                     )
                 )
-                inserted
-            } else {
-                existing
+                repo.syncChapters(destination.id, chapters, trackUpdates = true)
+                val latest = dao.getById(destination.id)
+                    ?: throw IllegalStateException("Migrated book entry disappeared")
+                val updated = latest.copy(
+                    title = details.title.ifBlank { latest.title },
+                    author = details.author ?: latest.author,
+                    artist = details.artist ?: latest.artist,
+                    description = details.description ?: latest.description,
+                    genre = details.genre ?: latest.genre,
+                    coverUrl = details.coverUrl ?: latest.coverUrl,
+                    favorite = true,
+                    dateAdded = latest.dateAdded.takeIf { it > 0L }
+                        ?: from.dateAdded.takeIf { it > 0L }
+                        ?: System.currentTimeMillis(),
+                    categoryId = from.categoryId.takeIf { it != 0L } ?: latest.categoryId,
+                    initialized = true,
+                    lastUpdate = System.currentTimeMillis()
+                )
+                dao.update(updated)
+                updated
             }
-            val ready = destination.copy(
-                title = details.title,
-                author = details.author ?: destination.author,
-                artist = details.artist ?: destination.artist,
-                description = details.description ?: destination.description,
-                genre = details.genre ?: destination.genre,
-                coverUrl = details.coverUrl ?: destination.coverUrl,
-                favorite = true,
-                dateAdded = destination.dateAdded.takeIf { it > 0L }
-                    ?: from.dateAdded.takeIf { it > 0L }
-                    ?: System.currentTimeMillis(),
-                categoryId = from.categoryId
-            )
-            dao.update(ready)
-            repo.refresh(ready)
 
             val oldChapters = app.db.chapterDao().getAll(from.id)
-            val newChapters = app.db.chapterDao().getAll(destination.id)
-            val oldByTitle = oldChapters.groupBy { MigrationMatcher.normalize(it.name) }
-            val newByTitle = newChapters.groupBy { MigrationMatcher.normalize(it.name) }
-            val matches = oldByTitle.mapNotNull { (title, old) ->
-                val new = newByTitle[title]
-                if (title.isNotBlank() && old.size == 1 && new?.size == 1) old.single().id to new.single().id
-                else null
-            }.toMap()
+            val newChapters = app.db.chapterDao().getAll(ready.id)
+            val comparison = MigrationChapterMatcher.compare(
+                oldChapters.map(MigrationChapterMatcher::from),
+                newChapters.map(MigrationChapterMatcher::from)
+            )
+            val matches = comparison.pairs.associate { (old, new) ->
+                oldChapters[old].id to newChapters[new].id
+            }
             val oldById = oldChapters.associateBy { it.id }
             val newToOld = matches.entries.associate { (old, new) -> new to old }
             val updated = newChapters.map { chapter ->
@@ -87,15 +103,15 @@ class BookMigrationManager(private val repo: MangaRepository) {
             app.db.withTransaction {
                 if (changed.isNotEmpty()) app.db.chapterDao().updateAll(changed)
                 if (oldHistory != null && historyChapter != null) {
-                    val existingHistory = app.db.historyDao().latestForManga(destination.id)
+                    val existingHistory = app.db.historyDao().latestForManga(ready.id)
                     if (existingHistory == null || oldHistory.lastRead > existingHistory.lastRead) {
-                        app.db.historyDao().deleteForManga(destination.id)
+                        app.db.historyDao().deleteForManga(ready.id)
                         app.db.historyDao().upsert(
                             HistoryEntity(chapterId = historyChapter, lastRead = oldHistory.lastRead)
                         )
                     }
                 }
             }
-            BookMigrationResult(dao.getById(destination.id) ?: ready, copied, unmatched)
+            BookMigrationResult(dao.getById(ready.id) ?: ready, copied, unmatched)
         }
 }

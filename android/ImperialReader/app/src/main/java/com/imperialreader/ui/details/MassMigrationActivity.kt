@@ -588,7 +588,8 @@ class MassMigrationActivity : com.imperialreader.ui.theme.ThemedAppCompatActivit
                             target = target.manga,
                             targetSourceId = target.source.id,
                             options = MangaMigrationOptions(),
-                            replaceOriginal = false
+                            replaceOriginal = false,
+                            preparedTarget = chapterLoader.loadSnapshot(target.source, target.manga)
                         ).manga.title
                         is Candidate.Book -> {
                             when (entry.kind) {

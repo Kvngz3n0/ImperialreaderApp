@@ -21,8 +21,17 @@ internal object MigrationChapterMatcher {
     private val special = Regex("""\b(?:special|extra|bonus|side|omake|prologue|epilogue|interlude|one[\s-]*shot)\b""")
     private val part = Regex("""\b(?:part|pt)\s*(\d+|[a-z])\b""")
     private val spaces = Regex("""\s+""")
+    private val normalizedCache = object : LinkedHashMap<Chapter, String?>(16_384, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Chapter, String?>?): Boolean =
+            size > MAX_CACHED_CHAPTERS
+    }
 
-    private fun key(chapter: Chapter): String? {
+    private fun key(chapter: Chapter): String? = synchronized(normalizedCache) {
+        if (normalizedCache.containsKey(chapter)) return@synchronized normalizedCache[chapter]
+        normalize(chapter).also { normalizedCache[chapter] = it }
+    }
+
+    private fun normalize(chapter: Chapter): String? {
         val text = chapter.name.lowercase(Locale.ROOT)
         if (text.isBlank()) return null
         val plain = plainNumbered.matchEntire(text)?.groupValues?.get(1)
@@ -50,6 +59,11 @@ internal object MigrationChapterMatcher {
     }
 
     fun compare(left: List<Chapter>, right: List<Chapter>): Comparison {
+        val localKeys = HashMap<Chapter, String?>(left.size + right.size)
+        fun keys(chapters: List<Chapter>): List<String?> = chapters.map { chapter ->
+            if (localKeys.containsKey(chapter)) localKeys.getValue(chapter)
+            else key(chapter).also { localKeys[chapter] = it }
+        }
         fun index(keys: List<String?>): Map<String, Int> {
             val result = HashMap<String, Int>(keys.size)
             keys.forEachIndexed { index, key ->
@@ -57,9 +71,9 @@ internal object MigrationChapterMatcher {
             }
             return result
         }
-        val leftKeys = left.map(::key)
+        val leftKeys = keys(left)
         val leftIndex = index(leftKeys)
-        val rightIndex = index(right.map(::key))
+        val rightIndex = index(keys(right))
         val leftMatched = BooleanArray(left.size)
         val rightMatched = BooleanArray(right.size)
         val pairs = ArrayList<Pair<Int, Int>>()
@@ -73,4 +87,6 @@ internal object MigrationChapterMatcher {
         }
         return Comparison(pairs, left.indices.filter { !leftMatched[it] }, right.indices.filter { !rightMatched[it] })
     }
+
+    private const val MAX_CACHED_CHAPTERS = 20_000
 }

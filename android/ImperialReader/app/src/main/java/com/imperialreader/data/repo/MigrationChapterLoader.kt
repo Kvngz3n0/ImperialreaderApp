@@ -4,6 +4,7 @@ import com.imperialreader.data.source.SChapter
 import com.imperialreader.data.source.SManga
 import com.imperialreader.data.source.Source
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -19,16 +20,20 @@ internal class MigrationChapterLoader(
     scope: CoroutineScope,
     private val nowNanos: () -> Long = System::nanoTime
 ) {
+    data class Snapshot(val details: SManga, val chapters: List<SChapter>)
     private data class Key(val source: String, val url: String)
-    private data class Cached(val startedAt: Long, val request: Deferred<List<SChapter>>)
+    private data class Cached(val startedAt: Long, val request: Deferred<Snapshot>)
     private val lock = Mutex()
     private val requestScope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
     private val cache = LinkedHashMap<Key, Cached>()
     private val sourceLimits = mutableMapOf<String, Semaphore>()
     private val globalLimit = Semaphore(4)
 
-    suspend fun load(source: Source, manga: SManga): List<SChapter> {
-        val key = Key(source.id, manga.url)
+    suspend fun load(source: Source, manga: SManga): List<SChapter> =
+        loadSnapshot(source, manga).chapters
+
+    suspend fun loadSnapshot(source: Source, manga: SManga): Snapshot {
+        val key = Key(source.id, MigrationEntryIdentity.canonicalUrl(manga.url))
         val request = lock.withLock {
             val now = nowNanos()
             val existing = cache[key]
@@ -45,7 +50,7 @@ internal class MigrationChapterLoader(
                             if (chapters.isEmpty() || chapters.any { it.url.isBlank() || it.name.isBlank() }) {
                                 throw IOException("${source.name} returned an empty or invalid chapter list")
                             }
-                            chapters.map { it.copy() }
+                            Snapshot(details.copy(), chapters.map { it.copy() })
                         }
                     }
                 }
@@ -58,9 +63,16 @@ internal class MigrationChapterLoader(
             }
         }
         return try {
-            request.await()
-        } catch (e: Exception) {
+            request.await().let { snapshot ->
+                Snapshot(snapshot.details.copy(), snapshot.chapters.map { it.copy() })
+            }
+        } catch (e: CancellationException) {
             if (request.isCancelled) lock.withLock {
+                if (cache[key]?.request === request) cache.remove(key)
+            }
+            throw e
+        } catch (e: Exception) {
+            lock.withLock {
                 if (cache[key]?.request === request) cache.remove(key)
             }
             throw e
