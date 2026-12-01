@@ -1,15 +1,6 @@
 name: Build Imperial Reader V18 APK
 
 on:
-  push:
-    branches: [main, master]
-    paths:
-      - "android/ImperialReader/**"
-      - ".github/workflows/build-imperialreader-apk.yml"
-  pull_request:
-    paths:
-      - "android/ImperialReader/**"
-      - ".github/workflows/build-imperialreader-apk.yml"
   workflow_dispatch:
 
 permissions:
@@ -18,13 +9,18 @@ permissions:
 jobs:
   build-debug-apk:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: android/ImperialReader
 
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+
+      - name: Verify this is V18 source
+        working-directory: android/ImperialReader
+        run: |
+          set -euo pipefail
+          grep -Eq 'versionCode[[:space:]]+29' app/build.gradle
+          grep -Eq 'versionName[[:space:]]+"V18"' app/build.gradle
+          echo "V18 source verified."
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
@@ -44,7 +40,6 @@ jobs:
           gradle-version: "8.2"
 
       - name: Restore and verify V18 signing key
-        if: github.event_name != 'pull_request'
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_V18_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.ANDROID_V18_KEYSTORE_PASSWORD }}
@@ -78,11 +73,11 @@ jobs:
 
           echo "V18 signing certificate verified."
 
-      - name: Build debug APK
+      - name: Build V18 APK
+        working-directory: android/ImperialReader
         run: gradle assembleDebug --stacktrace
 
       - name: Upload V18 APK
-        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: ImperialReader-V18-signed-APK
