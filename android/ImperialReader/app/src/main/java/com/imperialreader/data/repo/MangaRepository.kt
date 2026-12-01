@@ -31,14 +31,16 @@ class MangaRepository(private val ctx: Context) {
     private val automaticRefreshMutex = Mutex()
 
     /** Returns the stored row for a source entry, creating a (non-library) row if needed. */
-    suspend fun getOrCreate(sourceId: String, s: SManga): MangaEntity = db.withTransaction {
+    suspend fun getOrCreate(sourceId: String, s: SManga, preserveDownloadPaths: Boolean = false): MangaEntity = db.withTransaction {
         val dao = db.mangaDao()
         val existing = dao.find(sourceId, s.url) ?: dao.getBySource(sourceId).firstOrNull {
             MigrationEntryIdentity.matches(sourceId, s, it)
         }
         if (existing != null) {
             val updated = existing.copy(
-                title = s.title.ifBlank { existing.title },
+                title = if (preserveDownloadPaths && db.chapterDao().getAll(existing.id).any { it.downloaded }) {
+                    existing.title
+                } else s.title.ifBlank { existing.title },
                 author = existing.author ?: s.author,
                 artist = existing.artist ?: s.artist,
                 description = existing.description ?: s.description,
@@ -242,11 +244,15 @@ class MangaRepository(private val ctx: Context) {
      * Merges a fresh chapter list into the database while keeping read/bookmark/download state.
      * [list] must be ordered newest first.
      */
-    suspend fun syncChapters(mangaId: Long, list: List<SChapter>, trackUpdates: Boolean): Int {
+    suspend fun syncChapters(
+        mangaId: Long, list: List<SChapter>, trackUpdates: Boolean, preserveDownloadPaths: Boolean = false
+    ): Int {
         return db.withTransaction {
             val chapterDao = db.chapterDao()
             val existing = chapterDao.getAll(mangaId)
-            val plan = ChapterSyncPlanner.plan(mangaId, existing, list, trackUpdates, System.currentTimeMillis())
+            val plan = ChapterSyncPlanner.plan(
+                mangaId, existing, list, trackUpdates, System.currentTimeMillis(), preserveDownloadPaths
+            )
             if (plan.insert.isNotEmpty()) chapterDao.insertAll(plan.insert)
             if (plan.update.isNotEmpty()) chapterDao.updateMetadata(plan.update)
             if (plan.sourceUrls.isNotEmpty() && db.mangaDao().getById(mangaId)?.source == LOCAL_SOURCE_ID) {

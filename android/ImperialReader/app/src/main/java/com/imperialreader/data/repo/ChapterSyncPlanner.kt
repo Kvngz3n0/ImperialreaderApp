@@ -18,7 +18,8 @@ internal object ChapterSyncPlanner {
         existing: List<ChapterEntity>,
         chapters: List<SChapter>,
         trackUpdates: Boolean,
-        now: Long
+        now: Long,
+        preserveDownloadPaths: Boolean = false
     ): Plan {
         val byUrl = existing.groupBy { MigrationEntryIdentity.canonicalUrl(it.url) }
             .mapValues { (_, rows) ->
@@ -49,10 +50,10 @@ internal object ChapterSyncPlanner {
                 update += ChapterMetadataUpdate(
                     id = old.id,
                     sourceOrder = index,
-                    name = chapter.name,
+                    name = if (preserveDownloadPaths && old.downloaded) old.name else chapter.name,
                     dateUpload = chapter.dateUpload,
                     chapterNumber = number,
-                    scanlator = chapter.scanlator
+                    scanlator = if (preserveDownloadPaths && old.downloaded) old.scanlator else chapter.scanlator
                 )
             }
         }

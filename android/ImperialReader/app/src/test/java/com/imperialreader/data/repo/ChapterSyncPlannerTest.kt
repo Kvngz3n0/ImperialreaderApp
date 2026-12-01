@@ -8,6 +8,20 @@ import org.junit.Test
 
 class ChapterSyncPlannerTest {
     @Test
+    fun keepsDownloadedChapterFolderNameDuringMigration() {
+        val existing = ChapterEntity(
+            id = 12, mangaId = 4, url = "https://example.org/1",
+            name = "Old name", scanlator = "Old group", downloaded = true
+        )
+        val plan = ChapterSyncPlanner.plan(
+            4, listOf(existing), listOf(SChapter(existing.url, "New name", scanlator = "New group")),
+            trackUpdates = true, now = 100L, preserveDownloadPaths = true
+        )
+        assertEquals("Old name", plan.update.single().name)
+        assertEquals("Old group", plan.update.single().scanlator)
+    }
+
+    @Test
     fun canonicalDuplicateChapterUpdatesMetadataWithoutReplacingProgressOrAddingRows() {
         val existing = ChapterEntity(
             id = 12, mangaId = 4, url = "http://www.example.org/series/ch-1/",

@@ -29,10 +29,10 @@ import com.imperialreader.data.repo.MangaMigrationOptions
 import com.imperialreader.data.repo.MigrationMatcher
 import com.imperialreader.data.repo.MigrationChapterMatcher
 import com.imperialreader.data.repo.MigrationChapterLoader
+import com.imperialreader.data.repo.MigrationCleanup
 import com.imperialreader.data.source.CombinedSource
 import com.imperialreader.data.source.SManga
 import com.imperialreader.data.source.Source
-import com.imperialreader.ui.books.BookActions
 import com.imperialreader.ui.common.loadCover
 import com.imperialreader.util.app
 import com.imperialreader.util.dp
@@ -562,7 +562,8 @@ class MassMigrationActivity : com.imperialreader.ui.theme.ThemedAppCompatActivit
         MaterialAlertDialogBuilder(this)
             .setTitle("Migrate ${matched.size} entries?")
             .setMessage(buildString {
-                append("Each selected match will be processed one at a time. Original entries will remain in your library.")
+                append("Each selected match will be processed one at a time. After successful transfer, the original is removed and its unshared downloads are deleted. Originals are kept if progress or cleanup needs review. If cleanup is interrupted, some downloads may already be deleted; retry to finish cleanup.")
+                append(" Local EPUB migration is unavailable because its reading progress cannot be safely transferred.")
                 if (uncheckedChapterLists > 0) {
                     append("\n\n$uncheckedChapterLists manga chapter list(s) have not been compared. Use “Compare chapter lists” or “Review chapters” first if you want to verify them.")
                 }
@@ -583,26 +584,33 @@ class MassMigrationActivity : com.imperialreader.ui.theme.ThemedAppCompatActivit
                 updateEntry(entry)
                 try {
                     val result = when (val target = entry.candidate) {
-                        is Candidate.Manga -> MangaMigrationManager(app.repo).migrate(
-                            from = entry.original,
-                            target = target.manga,
-                            targetSourceId = target.source.id,
-                            options = MangaMigrationOptions(),
-                            replaceOriginal = false,
-                            preparedTarget = chapterLoader.loadSnapshot(target.source, target.manga)
-                        ).manga.title
+                        is Candidate.Manga -> {
+                            val snapshot = chapterLoader.loadSnapshot(target.source, target.manga)
+                            val migrated = MigrationCleanup(app).migrateAndRemove(entry.original) {
+                                val result = MangaMigrationManager(app.repo).migrate(
+                                    from = entry.original,
+                                    target = target.manga,
+                                    targetSourceId = target.source.id,
+                                    options = MangaMigrationOptions(),
+                                    replaceOriginal = false,
+                                    preparedTarget = snapshot
+                                )
+                                result to result.manga.id
+                            }
+                            migrated.manga.title
+                        }
                         is Candidate.Book -> {
                             when (entry.kind) {
-                                Kind.WEB_NOVEL -> BookMigrationManager(app.repo).migrate(entry.original, target.item).manga.title
-                                Kind.EPUB -> {
-                                    BookActions.importBook(
-                                        this@MassMigrationActivity,
-                                        target.item,
-                                        categoryId = entry.original.categoryId,
-                                        dateAdded = entry.original.dateAdded
-                                    )
-                                    "imported to local library"
+                                Kind.WEB_NOVEL -> {
+                                    val migrated = MigrationCleanup(app).migrateAndRemove(entry.original) {
+                                        val result = BookMigrationManager(app.repo).migrate(entry.original, target.item)
+                                        result to result.manga.id
+                                    }
+                                    migrated.manga.title
                                 }
+                                Kind.EPUB -> throw IllegalStateException(
+                                    "Local EPUB migration cannot safely transfer reading progress"
+                                )
                                 Kind.MANGA -> throw IllegalStateException("Manga needs a manga-source match")
                             }
                         }
@@ -614,7 +622,7 @@ class MassMigrationActivity : com.imperialreader.ui.theme.ThemedAppCompatActivit
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    entry.status = "Failed: ${e.message ?: "unknown error"}"
+                    entry.status = "Incomplete: ${e.message ?: "unknown error"} · original kept; destination may already be saved and some downloads deleted. Retry to finish."
                 }
                 progress.progress = index + 1
                 updateEntry(entry)
@@ -623,7 +631,7 @@ class MassMigrationActivity : com.imperialreader.ui.theme.ThemedAppCompatActivit
             val failed = matched.size - completed
             MaterialAlertDialogBuilder(this@MassMigrationActivity)
                 .setTitle(if (failed == 0) "Migration complete" else "Migration partially complete")
-                .setMessage("$completed succeeded\n$failed failed or skipped\n${entries.count { it.active && it.candidate == null }} need manual matching\nOriginal entries were kept.")
+                .setMessage("$completed succeeded\n$failed failed or skipped\n${entries.count { it.active && it.candidate == null }} need manual matching\nOriginals are kept when cleanup or progress transfer is incomplete.")
                 .setPositiveButton("Done") { _, _ -> finish() }
                 .setNegativeButton("Review results", null)
                 .show()
