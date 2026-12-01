@@ -66,7 +66,7 @@ cd android/ImperialReader
 gradle :app:testDebugUnitTest :app:assembleDebug
 ```
 
-The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. A local debug APK may use a different key and cannot necessarily update V18. The repository-level workflow `.github/workflows/build-imperialreader-apk.yml` is manually dispatched on this maintenance branch and verifies the V18 certificate. An unsigned release APK is not suitable for distribution.
+The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. A local debug APK may use a different key and cannot necessarily update V18. The repository-level workflow `.github/workflows/build-imperialreader-apk.yml` is manually dispatched on this maintenance branch, signs the release variant using the V18 secrets, and verifies its certificate. Local release signing requires `ANDROID_V18_KEYSTORE_PATH`, `ANDROID_V18_KEYSTORE_PASSWORD`, `ANDROID_V18_KEY_ALIAS`, and `ANDROID_V18_KEY_PASSWORD`. Never commit or print these values.
 
 Once a signed build is verified and approved for release, publish it as `ImperialReader-V18-latest.apk` on the V9 release for V18.1's updater. Older V18 installations may select a V19 asset instead and reject its different signing key; a verified V18-signed update can be installed manually without uninstalling.
 

@@ -134,7 +134,7 @@ The APK is written to `android/ImperialReader/app/build/outputs/apk/debug/`. A l
 
 After a future signed build is verified and approved for release, V18.1 expects the V18-signed APK to be published as `ImperialReader-V18-latest.apk` on the V9 release. Existing V18 installations may select a newer V19 asset instead; they can reject it because the certificates differ. Install a verified V18-signed update manually if needed, without uninstalling.
 
-To build a release APK, run `gradle assembleRelease` from `android/ImperialReader`. Without a configured signing key, Gradle produces an unsigned release APK.
+The manual V18 workflow builds the release variant using its V18 signing secrets and checks the APK certificate before uploading the artifact. Local release signing requires `ANDROID_V18_KEYSTORE_PATH`, `ANDROID_V18_KEYSTORE_PASSWORD`, `ANDROID_V18_KEY_ALIAS`, and `ANDROID_V18_KEY_PASSWORD`; without them release signing fails. Never commit or print these values.
 
 ## Repository layout
 
