@@ -1,4 +1,4 @@
-name: Build Imperial Reader APK
+name: Build Imperial Reader V18 APK
 
 on:
   push:
@@ -21,6 +21,7 @@ jobs:
     defaults:
       run:
         working-directory: android/ImperialReader
+
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -42,13 +43,49 @@ jobs:
         with:
           gradle-version: "8.2"
 
+      - name: Restore and verify V18 signing key
+        if: github.event_name != 'pull_request'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_V18_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_V18_KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_V18_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_V18_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+
+          test -n "$KEYSTORE_BASE64"
+          test -n "$STORE_PASSWORD"
+          test -n "$KEY_PASSWORD"
+          test -n "$KEY_ALIAS"
+
+          mkdir -p "$HOME/.android"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/debug.keystore"
+          chmod 600 "$HOME/.android/debug.keystore"
+
+          ACTUAL=$(keytool -list -v \
+            -keystore "$HOME/.android/debug.keystore" \
+            -storepass "$STORE_PASSWORD" \
+            -keypass "$KEY_PASSWORD" \
+            -alias "$KEY_ALIAS" |
+            awk '/SHA256:/{print $2; exit}' | tr -d ':')
+
+          EXPECTED="BC0C30BB94D6B37212581FECB403DD07A24FE4081207E602C7A3C1D9ACC0F54E"
+
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "ERROR: V18 signing certificate mismatch."
+            exit 1
+          fi
+
+          echo "V18 signing certificate verified."
+
       - name: Build debug APK
         run: gradle assembleDebug --stacktrace
 
-      - name: Upload APK
+      - name: Upload V18 APK
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
-          name: ImperialReader-debug-apk
+          name: ImperialReader-V18-signed-APK
           path: android/ImperialReader/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
