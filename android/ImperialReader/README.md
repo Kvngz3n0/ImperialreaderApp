@@ -6,6 +6,8 @@ The [V18 APK on the V9 release](https://github.com/Kvngz3n0/ImperialreaderApp/re
 
 This maintenance branch prepares V18.1 (version code 37), not yet released. It preserves the V18 package ID and signing workflow, and backports reversible chapter swipes, chapter-state protection, faster history queries, background download deletion, and Madara and MangaTown pagination fixes. Its updater selects the V18 APK asset rather than a V19 asset. Device verification is still required.
 
+The V19 MegaPlay WebVTT subtitle discovery and sidecar download changes are also backported for Anikoto and AnimePahe. Available captions can be selected with the native player subtitle control; AnimePahe's online WebView player has separate controls. Existing downloads without sidecars must be deleted and downloaded again; playback and provider availability still need device verification.
+
 ## Current features
 
 ### Browse and search

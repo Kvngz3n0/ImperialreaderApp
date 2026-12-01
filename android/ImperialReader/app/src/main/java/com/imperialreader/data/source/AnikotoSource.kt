@@ -1,5 +1,7 @@
 package com.imperialreader.data.source
 
+import android.util.Log
+import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
@@ -8,7 +10,7 @@ import java.net.URI
 
 internal data class AnikotoServer(val label: String, val dub: Boolean, val linkId: String)
 
-class AnikotoSource : AnimeHttpSource() {
+open class AnikotoSource : AnimeHttpSource() {
     override val id = "anime_anikototv_to"
     override val name = "Anikoto"
     override val baseUrl = BASE
@@ -49,7 +51,13 @@ class AnikotoSource : AnimeHttpSource() {
         }
     }
 
-    override suspend fun getVideoOptions(chapter: SChapter): List<VideoOption> {
+    override suspend fun getVideoOptions(chapter: SChapter): List<VideoOption> =
+        getVideoOptions(chapter, requireSubtitleMetadata = false)
+
+    override suspend fun resolveDownload(chapter: SChapter, dub: Boolean): ChapterPages? =
+        resolveDownloadOptions(chapter, dub, getVideoOptions(chapter, requireSubtitleMetadata = true))
+
+    private suspend fun getVideoOptions(chapter: SChapter, requireSubtitleMetadata: Boolean): List<VideoOption> {
         requireEpisodeUrl(chapter.url)
         val uri = URI(chapter.url)
         val slug = uri.path.trimEnd('/').substringAfterLast("/ep-")
@@ -82,12 +90,22 @@ class AnikotoSource : AnimeHttpSource() {
                 if (embedUri.path.orEmpty().lowercase().let { it.endsWith(".m3u8") || it.endsWith(".mp4") }) {
                     return@VideoOption ChapterPages(listOf(embed), imageHeaders())
                 }
-                try {
+                val subtitles = try {
+                    megaPlaySubtitles(embed, chapter.url)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (requireSubtitleMetadata) throw e
+                    Log.w("AnikotoSource", "Could not load subtitle metadata; continuing playback", e)
+                    emptyList()
+                }
+                val pages = try {
                     resolveEmbed(embed, chapter.url)
                 } catch (e: IOException) {
                     WebViewStream.load(embed, chapter.url)?.stream
                         ?: throw IOException("${server.label}: could not find a playable stream", e)
                 }
+                pages.copy(subtitles = (pages.subtitles + subtitles).distinctBy { it.url })
             }
         }
     }
@@ -97,7 +115,8 @@ class AnikotoSource : AnimeHttpSource() {
     }
 
     companion object {
-        private const val BASE = "https://anikototv.to"
+        private const val BASE = "https://anikototv.bz"
+        private val HOSTS = setOf("anikototv.bz", "anikototv.to")
         private val SERIES_PATH = Regex("""^/watch/([A-Za-z0-9_-]+)/?$""")
         private val EPISODE_PATH = Regex("""^/watch/[A-Za-z0-9_-]+/ep-[A-Za-z0-9._-]+/?$""")
 
@@ -121,7 +140,7 @@ class AnikotoSource : AnimeHttpSource() {
 
         private fun validPath(url: String, path: Regex): Boolean {
             val uri = runCatching { URI(url) }.getOrNull() ?: return false
-            return uri.scheme == "https" && uri.host == "anikototv.to" && uri.port == -1 &&
+            return uri.scheme == "https" && uri.host in HOSTS && uri.port == -1 &&
                 uri.rawQuery == null && uri.rawFragment == null && path.matches(uri.path.orEmpty())
         }
 
@@ -139,7 +158,7 @@ class AnikotoSource : AnimeHttpSource() {
                 val path = uri.path.orEmpty().replace(Regex("""/ep-[A-Za-z0-9._-]+/?$"""), "")
                 val url = "$BASE$path"
                 val title = link.text().trim()
-                if (uri.scheme != "https" || uri.host != "anikototv.to" || uri.port != -1 ||
+                if (uri.scheme != "https" || uri.host !in HOSTS || uri.port != -1 ||
                     !validPath(url, SERIES_PATH) || title.isBlank()) return@mapNotNull null
                 val image = link.closest(".inner")?.selectFirst(".poster img[src]")?.absUrl("src")
                 SManga(url, title, thumbnailUrl = image?.takeIf(String::isNotBlank))

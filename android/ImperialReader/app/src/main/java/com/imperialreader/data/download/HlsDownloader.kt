@@ -109,11 +109,12 @@ internal object HlsDownloader {
         subtitles.forEachIndexed { index, subtitle ->
             try {
                 val bytes = downloadSubtitle(client, subtitle.url, headers)
-                if (bytes.isNotEmpty()) onSubtitle(DownloadedSubtitle(index + 1, subtitle.label, subtitle.language, bytes))
+                if (bytes.isEmpty()) throw IOException("Subtitle is empty")
+                onSubtitle(DownloadedSubtitle(index + 1, subtitle.label, subtitle.language, bytes))
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                // A missing sidecar subtitle must not invalidate an otherwise complete video download.
+            } catch (e: Exception) {
+                throw IOException("Could not download subtitle ${subtitle.label}", e)
             }
         }
     }
@@ -201,7 +202,7 @@ internal object HlsDownloader {
         return "%02d:%02d:%02d.%03d".format(hours, minutes, seconds, millis)
     }
 
-    private suspend fun downloadSubtitle(client: OkHttpClient, url: String, headers: Map<String, String>): ByteArray {
+    internal suspend fun downloadSubtitle(client: OkHttpClient, url: String, headers: Map<String, String>): ByteArray {
         val playlist = fetchBytes(client, url, headers).toString(Charsets.UTF_8)
         if (!playlist.trimStart().startsWith("#EXTM3U")) return playlist.toByteArray(Charsets.UTF_8)
         var nextDuration = 0L

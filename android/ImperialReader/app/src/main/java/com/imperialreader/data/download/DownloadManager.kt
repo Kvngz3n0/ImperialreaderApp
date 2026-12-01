@@ -474,27 +474,60 @@ class DownloadManager(private val ctx: Context) {
         }
         val nameOffset = if (source.isAnime && task.dub == true) 1 else 0
 
-        if (source.isAnime && pages.size == 1 && HlsDownloader.isHlsUrl(pages[0])) {
-            downloadHlsEpisode(task, loaded.headers, pages[0], dir, prefix)
-            app.db.chapterDao().setDownloaded(task.chapter.id, true)
-            return
-        }
+        try {
+            if (source.isAnime && pages.size == 1 && HlsDownloader.isHlsUrl(pages[0])) {
+                downloadHlsEpisode(task, loaded.headers, pages[0], dir, prefix)
+                downloadResolvedSubtitles(task, loaded.subtitles, loaded.headers, dir, prefix)
+                app.db.chapterDao().setDownloaded(task.chapter.id, true)
+                return
+            }
 
-        val done = AtomicInteger(0)
-        val sem = Semaphore(3)
-        coroutineScope {
-            pages.mapIndexed { index, url ->
-                async {
-                    awaitIfResumed(task.chapter.id)
-                    sem.withPermit {
+            val done = AtomicInteger(0)
+            val sem = Semaphore(3)
+            coroutineScope {
+                pages.mapIndexed { index, url ->
+                    async {
                         awaitIfResumed(task.chapter.id)
-                        downloadPage(task.chapter.id, loaded.headers, url, index + nameOffset, dir)
-                        setProgress(task.chapter.id, done.incrementAndGet() * 100 / pages.size)
+                        sem.withPermit {
+                            awaitIfResumed(task.chapter.id)
+                            downloadPage(task.chapter.id, loaded.headers, url, index + nameOffset, dir)
+                            setProgress(task.chapter.id, done.incrementAndGet() * 100 / pages.size)
+                        }
                     }
-                }
-            }.awaitAll()
+                }.awaitAll()
+            }
+            if (source.isAnime) downloadResolvedSubtitles(task, loaded.subtitles, loaded.headers, dir, prefix)
+            app.db.chapterDao().setDownloaded(task.chapter.id, true)
+        } catch (e: Exception) {
+            if (source.isAnime) cleanupPartial(task)
+            throw e
         }
-        app.db.chapterDao().setDownloaded(task.chapter.id, true)
+    }
+
+    private suspend fun downloadResolvedSubtitles(
+        task: Task,
+        subtitles: List<com.imperialreader.data.source.SubtitleTrack>,
+        headers: Map<String, String>,
+        dir: DocumentFile,
+        baseName: String
+    ) {
+        subtitles.forEachIndexed { index, subtitle ->
+            awaitIfResumed(task.chapter.id)
+            val bytes = try {
+                HlsDownloader.downloadSubtitle(ctx.app.network.client, subtitle.url, headers)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw IOException("Could not download subtitle ${subtitle.label}", e)
+            }
+            if (bytes.isEmpty()) throw IOException("Subtitle ${subtitle.label} is empty")
+            val language = subtitle.language?.replace(Regex("[^A-Za-z0-9_-]"), "")?.take(16) ?: "und"
+            val file = dir.createFile("text/vtt", "$baseName.subtitle-${index + 100}-$language.vtt")
+                ?: throw IOException("Cannot create subtitle file")
+            val output = ctx.contentResolver.openOutputStream(file.uri, "w")
+                ?: throw IOException("Cannot open subtitle file for writing")
+            output.use { it.write(bytes) }
+        }
     }
 
     /** Anime episode served as HLS: all segments are merged into one playable file (001/002 .ts or .mp4). */

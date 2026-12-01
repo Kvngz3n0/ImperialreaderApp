@@ -243,6 +243,7 @@ class AnimePlayerActivity : AppCompatActivity() {
             controllerShowTimeoutMs = 3500
             setShowPreviousButton(false)
             setShowNextButton(false)
+            setShowSubtitleButton(true)
             setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
                 topBar.visibility = if (visibility == View.VISIBLE) View.VISIBLE else View.GONE
             })
