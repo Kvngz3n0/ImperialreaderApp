@@ -120,6 +120,7 @@ internal object WebViewStream {
                 wv.webViewClient = object : WebViewClient() {
                     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                         val url = request.url.toString()
+                        if (MediaWebProtection.blocks(url)) return MediaWebProtection.blockedResponse()
                         if (clicked.get() && isStream(url)) {
                             val headers = request.requestHeaders
                             val ref = headers["Referer"] ?: headers["referer"] ?: pageUrl
