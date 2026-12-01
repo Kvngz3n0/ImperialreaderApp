@@ -66,6 +66,15 @@ data class ChapterEntity(
     val updateSeen: Boolean = false
 )
 
+data class ChapterMetadataUpdate(
+    val id: Long,
+    val sourceOrder: Int,
+    val name: String,
+    val dateUpload: Long,
+    val chapterNumber: Float,
+    val scanlator: String?
+)
+
 @Entity(
     tableName = "history",
     foreignKeys = [ForeignKey(

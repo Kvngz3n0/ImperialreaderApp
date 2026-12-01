@@ -81,11 +81,15 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
 import java.io.IOException
 
 data class ChapterRow(val chapter: ChapterEntity, val progress: Int?, val selected: Boolean = false)
+
+private enum class ChapterAction { TOGGLE_READ, TOGGLE_BOOKMARK, MARK_READ, MARK_UNREAD }
 
 private data class PendingMigrationConfirmation(
     val from: MangaEntity,
@@ -110,6 +114,7 @@ class MangaDetailsActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity
     private val selectedChapterIds = linkedSetOf<Long>()
     private var chapterSelectionMode = false
     private var chapterSelectionAnchorId: Long? = null
+    private val chapterActionMutex = Mutex()
     private var pendingMigrationConfirmation: PendingMigrationConfirmation? = null
 
     private val chooseCustomCover =
@@ -219,16 +224,42 @@ class MangaDetailsActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity
                 target: RecyclerView.ViewHolder
             ): Boolean = false
 
+            override fun onSelectedChanged(viewHolder: RecyclerView.ViewHolder?, actionState: Int) {
+                if (actionState == ItemTouchHelper.ACTION_STATE_SWIPE && viewHolder is ChapterAdapter.VH) {
+                    viewHolder.swipedChapterId = viewHolder.boundChapterId
+                }
+                super.onSelectedChanged(viewHolder, actionState)
+            }
+
             override fun onSwiped(viewHolder: RecyclerView.ViewHolder, direction: Int) {
                 val holder = viewHolder as? ChapterAdapter.VH
-                val row = holder?.let { chapterAdapter.currentList.getOrNull(it.bindingAdapterPosition) }
-                if (row == null) {
-                    recycler.adapter?.notifyItemChanged(viewHolder.absoluteAdapterPosition)
+                val id = holder?.swipedChapterId
+                holder?.swipedChapterId = null
+                val position = viewHolder.bindingAdapterPosition
+                if (position != RecyclerView.NO_POSITION && viewHolder.bindingAdapter === chapterAdapter) {
+                    chapterAdapter.notifyItemChanged(position)
+                } else {
+                    chapterAdapter.notifyDataSetChanged()
+                }
+                if (id == null) {
+                    toast("Could not identify the swiped chapter")
                     return
                 }
                 lifecycleScope.launch {
-                    if (direction == ItemTouchHelper.LEFT) app.db.chapterDao().setBookmark(row.chapter.id, true)
-                    else app.db.chapterDao().setRead(listOf(row.chapter.id), true)
+                    try {
+                        val chapter = app.db.chapterDao().getById(id)
+                            ?: throw IOException("Chapter no longer exists")
+                        if (chapter.downloaded) showDownloadedChapterActions(chapter)
+                        else updateChapterAction(
+                            id,
+                            if (direction == ItemTouchHelper.LEFT) ChapterAction.TOGGLE_BOOKMARK
+                            else ChapterAction.TOGGLE_READ
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        toast("Could not update chapter: ${e.message}")
+                    }
                 }
             }
 
@@ -242,14 +273,18 @@ class MangaDetailsActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity
                 isCurrentlyActive: Boolean
             ) {
                 val item = viewHolder.itemView
+                val row = chapterAdapter.currentList.getOrNull(viewHolder.bindingAdapterPosition)
                 if (dX > 0f) {
                     background.color = 0xFF2E7D32.toInt()
                     canvas.drawRect(item.left.toFloat(), item.top.toFloat(), item.left + dX, item.bottom.toFloat(), background)
-                    canvas.drawText("MARK AS READ", item.left + dp(16).toFloat(), item.top + item.height / 2f, label)
+                    val text = if (row?.chapter?.downloaded == true) "CHAPTER ACTIONS"
+                        else if (row?.chapter?.read == true) "MARK AS UNREAD" else "MARK AS READ"
+                    canvas.drawText(text, item.left + dp(16).toFloat(), item.top + item.height / 2f, label)
                 } else if (dX < 0f) {
                     background.color = 0xFF546E7A.toInt()
                     canvas.drawRect(item.right + dX, item.top.toFloat(), item.right.toFloat(), item.bottom.toFloat(), background)
-                    val text = "BOOKMARK"
+                    val text = if (row?.chapter?.downloaded == true) "CHAPTER ACTIONS"
+                        else if (row?.chapter?.bookmark == true) "REMOVE BOOKMARK" else "BOOKMARK"
                     canvas.drawText(text, item.right - dp(16).toFloat() - label.measureText(text), item.top + item.height / 2f, label)
                 }
                 super.onChildDraw(canvas, recyclerView, viewHolder, dX, dY, actionState, isCurrentlyActive)
@@ -862,6 +897,69 @@ class MangaDetailsActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity
             .show()
     }
 
+    private suspend fun updateChapterAction(id: Long, action: ChapterAction) {
+        chapterActionMutex.withLock {
+            val dao = app.db.chapterDao()
+            when (action) {
+                ChapterAction.TOGGLE_READ -> if (dao.toggleRead(id) == 0) throw IOException("Chapter no longer exists")
+                ChapterAction.TOGGLE_BOOKMARK -> if (dao.toggleBookmark(id) == 0) throw IOException("Chapter no longer exists")
+                ChapterAction.MARK_READ -> dao.setRead(listOf(id), true)
+                ChapterAction.MARK_UNREAD -> dao.setRead(listOf(id), false)
+            }
+            val updated = dao.getById(id) ?: throw IOException("Chapter no longer exists")
+            val bookmarkAction = action == ChapterAction.TOGGLE_BOOKMARK
+            rows = rows.map { current ->
+                if (current.chapter.id != id) current
+                else current.copy(chapter = if (bookmarkAction) {
+                    current.chapter.copy(bookmark = updated.bookmark)
+                } else {
+                    current.chapter.copy(read = updated.read)
+                })
+            }
+            chapterAdapter.submitList(rows.toList()) { chapterAdapter.notifyDataSetChanged() }
+            updateFab()
+            toast(
+                if (bookmarkAction) {
+                    if (updated.bookmark) "Bookmarked" else "Bookmark removed"
+                } else {
+                    if (updated.read) "Marked as read" else "Marked as unread"
+                }
+            )
+        }
+    }
+
+    private fun showDownloadedChapterActions(chapter: ChapterEntity) {
+        val actions = arrayOf(
+            "Mark as read", "Mark as unread",
+            if (chapter.bookmark) "Remove bookmark" else "Bookmark",
+            "Delete download"
+        )
+        MaterialAlertDialogBuilder(this)
+            .setTitle(chapter.name)
+            .setItems(actions) { _, which ->
+                if (which == 3) {
+                    onDownloadClick(ChapterRow(chapter, app.downloads.progress.value[chapter.id]))
+                } else {
+                    val action = when (which) {
+                        0 -> ChapterAction.MARK_READ
+                        1 -> ChapterAction.MARK_UNREAD
+                        else -> ChapterAction.TOGGLE_BOOKMARK
+                    }
+                    lifecycleScope.launch {
+                        try {
+                            updateChapterAction(chapter.id, action)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            toast("Could not update chapter: ${e.message}")
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun onDownloadClick(row: ChapterRow) {
         val m = manga ?: return
         when {
@@ -1142,6 +1240,8 @@ class MangaDetailsActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity
     ) : ListAdapter<ChapterRow, ChapterAdapter.VH>(Diff) {
 
         inner class VH(v: View) : RecyclerView.ViewHolder(v) {
+            var boundChapterId: Long? = null
+            var swipedChapterId: Long? = null
             val title: TextView = v.findViewById(R.id.chTitle)
             val sub: TextView = v.findViewById(R.id.chSub)
             val selectionMark: TextView = v.findViewById(R.id.chSelectionMark)
@@ -1157,6 +1257,7 @@ class MangaDetailsActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity
         override fun onBindViewHolder(h: VH, position: Int) {
             val row = getItem(position)
             val c = row.chapter
+            h.boundChapterId = c.id
             h.title.text = (if (c.bookmark) "★ " else "") + c.name
             h.title.alpha = if (c.read) 0.5f else 1f
             h.title.setTextColor(Color.WHITE)

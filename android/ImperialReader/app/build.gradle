@@ -12,8 +12,8 @@ android {
         applicationId "com.imperialreader"
         minSdk 26
         targetSdk 34
-        versionCode 29
-        versionName "V18"
+        versionCode 37
+        versionName "V18.1"
     }
 
     buildTypes {

@@ -35,12 +35,18 @@ class MangaTownSourceTest {
             <a href="/manga/example/c117/10.html">10</a>
             <a href="/manga/example/c117/2.html">2</a>
             <a href="/manga/other/c1/1.html">Other chapter</a>
+            <select>
+                <option value="/manga/example/c117/3.html">3</option>
+                <option value="/manga/example/c117/10.html">10</option>
+                <option value="/manga/other/c1/5.html">5</option>
+            </select>
         """.trimIndent()
 
         assertEquals(
             listOf(
                 "https://m.mangatown.com/manga/example/c117/",
                 "https://m.mangatown.com/manga/example/c117/2.html",
+                "https://m.mangatown.com/manga/example/c117/3.html",
                 "https://m.mangatown.com/manga/example/c117/10.html"
             ),
             MangaTownSource.parsePageUrls(

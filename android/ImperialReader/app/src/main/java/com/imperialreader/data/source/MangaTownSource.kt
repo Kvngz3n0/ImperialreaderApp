@@ -98,8 +98,9 @@ class MangaTownSource : HttpSource() {
                 .replace(Regex("""/\d+\.html$"""), "")
             if (!chapterPath.matches(Regex("""/manga/[^/]+/c\d+(?:\.\d+)?"""))) return emptyList()
             val pages = sortedMapOf<Int, String>(1 to base.resolve("$chapterPath/").toString())
-            doc.select("a[href]").forEach { link ->
-                val uri = runCatching { URI(link.absUrl("href")) }.getOrNull() ?: return@forEach
+            doc.select("a[href], select option[value]").forEach { link ->
+                val attribute = if (link.tagName() == "option") "value" else "href"
+                val uri = runCatching { URI(link.absUrl(attribute)) }.getOrNull() ?: return@forEach
                 if (!uri.host.equals(base.host, ignoreCase = true)) return@forEach
                 val match = Regex("""^${Regex.escape(chapterPath)}/(\d+)\.html$""").matchEntire(uri.path.orEmpty())
                     ?: return@forEach

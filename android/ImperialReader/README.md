@@ -2,7 +2,9 @@
 
 Imperial Reader is an Android reader for manga, manhwa, comics, EPUBs, and web novels, with support for anime and other media. It combines online sources and book catalogs with a local library, downloads, reading history, and backups.
 
-The current release is **V18** (version code 29), with Android 8.0 / API 26 as the minimum supported version. [Download the APK and matching source ZIP](https://github.com/Kvngz3n0/ImperialreaderApp/releases/tag/V9). This maintenance rebuild includes theme settings in backup/restore, a persistent retryable download queue, HLS subtitle sidecars, and refreshed MangaHot, MangaTown, ManhwaHub, Wattpad, and E-Hentai handling. It uses a new debug signing certificate and cannot update the previous V18 installation. Uninstall the previous app before installing this APK; uninstalling can erase app data. Keep the new debug keystore for future updates. The repository's `main` branch currently contains older V15 code; the release source ZIP contains the actual V18 build source.
+The [V18 APK on the V9 release](https://github.com/Kvngz3n0/ImperialreaderApp/releases/tag/V9) has version code 28. This branch builds on V18 source with version code 29 and supports Android 8.0 / API 26 and later. That source includes theme settings in backup/restore, a persistent retryable download queue, HLS subtitle sidecars, and refreshed MangaHot, MangaTown, ManhwaHub, Wattpad, and E-Hentai handling. Updates require the same signing certificate; do not uninstall without first backing up app data.
+
+This maintenance branch prepares V18.1 (version code 37), not yet released. It preserves the V18 package ID and signing workflow, and backports reversible chapter swipes, chapter-state protection, faster history queries, background download deletion, and Madara and MangaTown pagination fixes. Its updater selects the V18 APK asset rather than a V19 asset. Device verification is still required.
 
 ## Current features
 
@@ -64,7 +66,9 @@ cd android/ImperialReader
 gradle :app:testDebugUnitTest :app:assembleDebug
 ```
 
-The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. The repository-level GitHub Actions workflow is `.github/workflows/build-imperialreader-apk.yml`. Release builds require signing configuration; an unsigned APK is not suitable for distribution.
+The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. A local debug APK may use a different key and cannot necessarily update V18. The repository-level workflow `.github/workflows/build-imperialreader-apk.yml` is manually dispatched on this maintenance branch and verifies the V18 certificate. An unsigned release APK is not suitable for distribution.
+
+Once a signed build is verified and approved for release, publish it as `ImperialReader-V18-latest.apk` on the V9 release for V18.1's updater. Older V18 installations may select a V19 asset instead and reject its different signing key; a verified V18-signed update can be installed manually without uninstalling.
 
 ## Notes
 

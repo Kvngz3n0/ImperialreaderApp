@@ -9,10 +9,19 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
+
+internal fun findV18ApkAsset(assets: JSONArray?, apkName: String): JSONObject? {
+    if (assets == null) return null
+    return (0 until assets.length())
+        .map { assets.getJSONObject(it) }
+        .filter { it.optString("name") == apkName }
+        .maxByOrNull { it.optString("created_at") }
+}
 
 class AppUpdateManager(context: Context) {
 
@@ -76,14 +85,8 @@ class AppUpdateManager(context: Context) {
             }
             JSONObject(response.body?.string() ?: throw IOException("GitHub returned an empty release response"))
         } ?: return fallbackApkAsset()
-        return release.optJSONArray("assets")
-            ?.let { assets ->
-                (0 until assets.length())
-                    .map { assets.getJSONObject(it) }
-                    .filter { it.optString("name").endsWith(".apk", ignoreCase = true) }
-                    .maxByOrNull { it.optString("created_at") }
-            }
-            ?: throw IOException("No APK is available in the V9 release")
+        return findV18ApkAsset(release.optJSONArray("assets"), FALLBACK_APK_NAME)
+            ?: throw IOException("No V18 APK is available in the V9 release")
     }
 
     private fun fallbackApkAsset(): JSONObject {

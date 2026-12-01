@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Request
 import java.io.File
@@ -690,9 +691,9 @@ class DownloadManager(private val ctx: Context) {
     private fun isCancelled(chapterId: Long): Boolean =
         synchronized(this) { chapterId in cancelledChapterIds }
 
-    suspend fun deleteDownload(manga: MangaEntity, chapter: ChapterEntity) {
+    suspend fun deleteDownload(manga: MangaEntity, chapter: ChapterEntity) = withContext(Dispatchers.IO) {
         val dir = ctx.app.storage.chapterDir(manga, chapter, create = false)
-        if (dir != null && dir.exists() && !ctx.app.storage.deleteDownload(manga, chapter)) {
+        if (dir != null && dir.exists() && !dir.delete()) {
             throw IOException("Could not delete downloaded files for “${chapter.name}”")
         }
         ctx.app.db.chapterDao().setDownloaded(chapter.id, false)

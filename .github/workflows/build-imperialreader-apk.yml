@@ -18,8 +18,8 @@ jobs:
         working-directory: android/ImperialReader
         run: |
           set -euo pipefail
-          grep -Eq 'versionCode[[:space:]]+29' app/build.gradle
-          grep -Eq 'versionName[[:space:]]+"V18"' app/build.gradle
+          grep -Eq 'versionCode[[:space:]]+37' app/build.gradle
+          grep -Eq 'versionName[[:space:]]+"V18\.1"' app/build.gradle
           echo "V18 source verified."
 
       - name: Set up Java 17
@@ -76,6 +76,14 @@ jobs:
       - name: Build V18 APK
         working-directory: android/ImperialReader
         run: gradle assembleDebug --stacktrace
+
+      - name: Verify built APK signing identity
+        run: |
+          set -euo pipefail
+          verification="$("$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs android/ImperialReader/app/build/outputs/apk/debug/app-debug.apk)"
+          printf '%s\n' "$verification" | grep -Fx 'Number of signers: 1' > /dev/null
+          printf '%s\n' "$verification" | grep -Fx 'Signer #1 certificate SHA-256 digest: bc0c30bb94d6b37212581fecb403dd07a24fe4081207e602c7a3c1d9acc0f54e' > /dev/null
+          echo "Built APK signing certificate verified."
 
       - name: Upload V18 APK
         uses: actions/upload-artifact@v4
