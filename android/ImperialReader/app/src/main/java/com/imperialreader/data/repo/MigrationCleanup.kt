@@ -126,12 +126,25 @@ internal class MigrationCleanup(
                 throw IOException("Destination is not fully saved in the library")
             }
             val targets = chapterDao.getAll(destination.id)
-            if (targets.isEmpty() || !progressTransferred(originals, targets)) {
-                throw IncompleteMigrationException("Some chapters or progress could not be transferred; original kept for review")
-            }
             val comparison = MigrationChapterMatcher.compare(
                 originals.map(MigrationChapterMatcher::from), targets.map(MigrationChapterMatcher::from)
             )
+            if (originals.isEmpty() || targets.isEmpty()) {
+                throw IncompleteMigrationException("Chapter list is empty; original kept for review")
+            }
+            if (comparison.leftOnly.isNotEmpty()) {
+                val withProgress = comparison.leftOnly.count { index ->
+                    originals[index].let { it.read || it.bookmark || it.lastPageRead > 0 }
+                }
+                throw IncompleteMigrationException(
+                    "${comparison.pairs.size}/${originals.size} chapters matched; " +
+                        "${comparison.leftOnly.size} missing or ambiguous ($withProgress with progress or bookmarks). " +
+                        "Original kept; review the destination and retry"
+                )
+            }
+            if (!progressTransferred(originals, targets)) {
+                throw IncompleteMigrationException("Chapter progress or bookmarks could not be verified; original kept for review")
+            }
             val historyTargets = comparison.pairs.associate { (old, new) -> originals[old].id to targets[new].id }
             val targetHistory = app.db.historyDao().forManga(destination.id).associateBy { it.chapterId }
             for (history in app.db.historyDao().forManga(source.id)) {

@@ -17,6 +17,16 @@ class MigrationChapterMatcherTest {
     }
 
     @Test
+    fun matchesCommonPunctuatedChapterNumbers() {
+        val result = MigrationChapterMatcher.compare(
+            listOf(c("Ch. 001.50"), c("Chapter #02")),
+            listOf(c("Chapter 1.5"), c("Ch 2: Different title"))
+        )
+        assertEquals(listOf(0 to 0, 1 to 1), result.pairs)
+        assertEquals(emptyList<Int>(), result.leftOnly)
+    }
+
+    @Test
     fun leavesDuplicateSeasonAndSpecialChaptersUnmatched() {
         val result = MigrationChapterMatcher.compare(
             listOf(c("Chapter 1"), c("Chapter 1"), c("Season 2 Chapter 3"),

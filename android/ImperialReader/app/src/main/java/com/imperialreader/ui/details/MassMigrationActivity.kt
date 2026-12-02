@@ -649,6 +649,7 @@ class MassMigrationActivity : com.imperialreader.ui.theme.ThemedAppCompatActivit
                     entry.status = "Incomplete: ${e.message} · retry cleanup"
                 } catch (e: IncompleteMigrationException) {
                     entry.pendingDestinationId = null
+                    (entry.candidate as? Candidate.Manga)?.let { chapterLoader.invalidate(it.source, it.manga) }
                     entry.status = "Incomplete: ${e.message} · review chapters and retry migration"
                 } catch (e: Exception) {
                     entry.status = "Incomplete: ${e.message ?: "unknown error"} · original kept; retry to finish."

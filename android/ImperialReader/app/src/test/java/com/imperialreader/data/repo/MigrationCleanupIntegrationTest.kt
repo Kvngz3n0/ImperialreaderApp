@@ -171,6 +171,33 @@ class MigrationCleanupIntegrationTest {
     }
 
     @Test
+    fun missingUnreadChapterBlocksCleanupAndCanBeRetried() = runBlocking {
+        val source = entry("old", "missing-source")
+        val target = entry("new", "missing-target")
+        val original = chapter(source, downloaded = true)
+        val file = download(source, original)
+        app.db.chapterDao().insertAll(listOf(
+            ChapterEntity(mangaId = source.id, url = "2", name = "Chapter 2")
+        ))
+        chapter(target)
+        try {
+            MigrationCleanup(app).migrateAndRemove(source, MigrationDownloads.DELETE) { Unit to target.id }
+            error("Incomplete chapter list should not be accepted")
+        } catch (e: IncompleteMigrationException) {
+            assertTrue(e.message.orEmpty().contains("1/2 chapters matched"))
+        }
+        assertTrue(file.exists())
+        assertTrue(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
+        assertTrue(app.db.chapterDao().getAll(source.id).first { it.id == original.id }.bookmark)
+        app.db.chapterDao().insertAll(listOf(
+            ChapterEntity(mangaId = target.id, url = "2", name = "Chapter 2")
+        ))
+        MigrationCleanup(app).migrateAndRemove(source, MigrationDownloads.KEEP) { Unit to target.id }
+        assertTrue(file.exists())
+        assertFalse(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
+    }
+
+    @Test
     fun cancellationBeforeMigrationCompletesPreservesDownloadsForBothChoices() = runBlocking {
         for (choice in MigrationDownloads.entries) {
             val source = entry("old", "cancel-$choice", "$title-cancel-$choice")
@@ -306,21 +333,6 @@ class MigrationCleanupIntegrationTest {
         MigrationCleanup(app).migrateAndRemove(source, MigrationDownloads.DELETE) { Unit to target.id }
         assertFalse(partialFile.exists())
         assertFalse(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
-    }
-
-    @Test
-    fun missingChapterWithoutProgressDoesNotLeaveDuplicateInLibrary() = runBlocking {
-        val source = entry("old", "source")
-        val target = entry("new", "target")
-        chapter(source)
-        chapter(target)
-        app.db.chapterDao().insertAll(listOf(
-            ChapterEntity(mangaId = source.id, url = "2", name = "Chapter 2")
-        ))
-        MigrationCleanup(app).migrateAndRemove(source, MigrationDownloads.KEEP) { Unit to target.id }
-        val ids = app.db.mangaDao().observeLibrary().first().map { it.manga.id }
-        assertFalse(source.id in ids)
-        assertTrue(target.id in ids)
     }
 
     @Test

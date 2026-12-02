@@ -1,17 +1,12 @@
 package com.imperialreader.data.source
 
-import com.imperialreader.data.network.await
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import org.jsoup.Jsoup
 import java.io.IOException
 import java.net.URI
 
-class MangaBallSource : HttpSource() {
+open class MangaBallSource : HttpSource() {
     override val id = "mangaball_com"
     override val name = "MangaBall"
     override val lang = "en"
@@ -32,7 +27,7 @@ class MangaBallSource : HttpSource() {
     private fun id(url: String, prefix: String): String {
         val uri = URI(url)
         val match = Regex("^/$prefix/([A-Za-z0-9_-]+)/?$").matchEntire(uri.path.orEmpty())
-        if (uri.scheme != "https" || uri.host != HOST || match == null) throw IOException("Invalid MangaBall URL")
+        if (uri.scheme != "https" || uri.host !in HOSTS || match == null) throw IOException("Invalid MangaBall URL")
         return match.groupValues[1]
     }
 
@@ -54,25 +49,39 @@ class MangaBallSource : HttpSource() {
     override suspend fun getChapters(manga: SManga): List<SChapter> {
         val titleId = details(manga.url).optString("id").takeIf { it.matches(IDENTIFIER) }
             ?: throw IOException("MangaBall returned an invalid title ID")
-        val body = chapterRequestBody(titleId)
-        val url = "$BASE/api/v1/chapter/chapter-listing-by-title-id"
-        val request = Request.Builder().url(url).header("Referer", "$BASE/")
-            .header("X-Requested-With", "XMLHttpRequest").post(body).build()
-        val text = withContext(Dispatchers.IO) {
-            client.await(request).use { response ->
-                if (!response.isSuccessful) throw HttpStatusException(response.code, url)
-                response.body?.string() ?: throw IOException("MangaBall returned an empty chapter response")
-            }
-        }
-        val data = JSONObject(text).optJSONArray("data") ?: throw IOException("MangaBall did not return chapters")
+        val homepage = getString("$BASE/")
+        val token = Jsoup.parse(homepage).selectFirst("meta[name=csrf-token]")?.attr("content")
+            ?.takeIf(String::isNotBlank) ?: throw IOException("MangaBall did not provide a session token; open the site in WebView and retry")
+        val text = postChapterList(
+            "$BASE/api/v1/chapter/chapter-listing-by-title-id/",
+            mapOf("title_id" to titleId),
+            xhr + mapOf("X-CSRF-TOKEN" to token, "Accept" to "application/json")
+        )
+        val response = JSONObject(text)
+        val data = response.optJSONArray("ALL_CHAPTERS") ?: response.optJSONArray("data")
+            ?: throw IOException("MangaBall did not return chapters")
         return parseChapters(data).also { if (it.isEmpty()) throw IOException("MangaBall returned no English chapters for ${manga.title}") }
     }
 
+    protected open suspend fun postChapterList(
+        url: String,
+        form: Map<String, String>,
+        headers: Map<String, String>
+    ): String = postString(url, form, headers)
+
     override suspend fun getPages(chapter: SChapter): List<String> {
         val chapterId = id(chapter.url, "chapter-detail")
-        val data = JSONObject(getString("$BASE/api/v1/chapter-detail?chapter_id=$chapterId", xhr))
+        val data = try {
+            JSONObject(getString("$BASE/api/v1/chapter-detail?chapter_id=$chapterId", xhr))
             .optJSONObject("data")?.optJSONObject("chapter")?.optJSONArray("pages")
-            ?: throw IOException("MangaBall did not return reader pages")
+        } catch (e: HttpStatusException) {
+            if (e.code != 404 && e.code != 405) throw e
+            null
+        }
+        if (data == null) {
+            val html = getString("$BASE/chapter-detail/$chapterId/")
+            return parsePageHtml(html)
+        }
         return (0 until data.length()).map { index ->
             val url = data.optString(index)
             val uri = runCatching { URI(url) }.getOrNull()
@@ -82,13 +91,12 @@ class MangaBallSource : HttpSource() {
     }
 
     companion object {
-        private const val HOST = "mangaball.com"
+        private const val HOST = "mangaball.net"
+        private val HOSTS = setOf(HOST, "mangaball.com")
         private const val BASE = "https://$HOST"
+        // Keep stored identities stable across the provider's domain redirect.
+        private const val IDENTITY_BASE = "https://mangaball.com"
         private val IDENTIFIER = Regex("""[A-Za-z0-9_-]+""")
-
-        internal fun chapterRequestBody(titleId: String) =
-            JSONObject().put("title_id", titleId).toString().toByteArray(Charsets.UTF_8)
-                .toRequestBody("application/json".toMediaType())
 
         private fun strings(a: JSONArray?): String? = a?.let {
             (0 until it.length()).map { i -> it.optString(i) }.filter(String::isNotBlank).joinToString("\n\n").ifBlank { null }
@@ -116,7 +124,7 @@ class MangaBallSource : HttpSource() {
                 val item = list.optJSONObject(i) ?: return@mapNotNull null
                 val id = item.optString("id").takeIf { it.matches(IDENTIFIER) } ?: return@mapNotNull null
                 val title = item.optString("name").takeIf(String::isNotBlank) ?: return@mapNotNull null
-                SManga("$BASE/title-detail/$id", title, thumbnailUrl = cover(item))
+                SManga("$IDENTITY_BASE/title-detail/$id", title, thumbnailUrl = cover(item))
             }.distinctBy { it.url }
             return MangasPage(entries, pagination.optInt("page") < pagination.optInt("total_pages"))
         }
@@ -124,14 +132,32 @@ class MangaBallSource : HttpSource() {
         fun parseChapters(data: JSONArray): List<SChapter> =
             (0 until data.length()).mapNotNull { index ->
                 val item = data.optJSONObject(index) ?: return@mapNotNull null
-                if (!item.optString("lang").equals("en", true)) return@mapNotNull null
-                val id = item.optString("id").takeIf { it.matches(IDENTIFIER) } ?: return@mapNotNull null
-                val number = item.optString("number").toFloatOrNull() ?: -1f
-                val label = item.optString("name").takeIf(String::isNotBlank)
+                val translations = item.optJSONArray("translations")
+                val translation = if (translations != null) {
+                    (0 until translations.length()).mapNotNull(translations::optJSONObject)
+                        .firstOrNull { it.optString("language").equals("en", true) }
+                } else item.takeIf { it.optString("lang").equals("en", true) }
+                if (translation == null) return@mapNotNull null
+                val id = translation.optString("id").takeIf { it.matches(IDENTIFIER) } ?: return@mapNotNull null
+                val number = item.optString("number_float").toFloatOrNull()
+                    ?: item.optString("number").toFloatOrNull() ?: -1f
+                val label = translation.optString("name").takeIf(String::isNotBlank)
                 val name = listOf(if (number >= 0) "Chapter ${number.toString().removeSuffix(".0")}" else "Chapter", label)
                     .filterNotNull().joinToString(" - ")
-                SChapter("$BASE/chapter-detail/$id", name, chapterNumber = number,
-                    scanlator = item.optJSONObject("group")?.optString("name")?.takeIf(String::isNotBlank))
+                SChapter("$IDENTITY_BASE/chapter-detail/$id", name, chapterNumber = number,
+                    scanlator = translation.optJSONObject("group")?.optString("name")?.takeIf(String::isNotBlank))
             }.distinctBy { it.url }.sortedByDescending { it.chapterNumber }
+
+        internal fun parsePageHtml(html: String): List<String> =
+            Jsoup.parse(html).select("img[src]").mapNotNull { image ->
+                val url = image.attr("src")
+                val uri = runCatching { URI(url) }.getOrNull()
+                val host = uri?.host.orEmpty()
+                url.takeIf {
+                    uri?.scheme == "https" &&
+                        (host.endsWith(".poke-black-and-white.net") || host.endsWith(".red-and-blue.net")) &&
+                        uri.path.orEmpty().startsWith("/storage/")
+                }
+            }.distinct().also { if (it.isEmpty()) throw IOException("MangaBall did not return reader images") }
     }
 }

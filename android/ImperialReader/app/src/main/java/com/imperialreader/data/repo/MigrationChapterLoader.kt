@@ -32,6 +32,12 @@ internal class MigrationChapterLoader(
     suspend fun load(source: Source, manga: SManga): List<SChapter> =
         loadSnapshot(source, manga).chapters
 
+    suspend fun invalidate(source: Source, manga: SManga) {
+        lock.withLock {
+            cache.remove(Key(source.id, MigrationEntryIdentity.canonicalUrl(manga.url)))
+        }
+    }
+
     suspend fun loadSnapshot(source: Source, manga: SManga): Snapshot {
         val key = Key(source.id, MigrationEntryIdentity.canonicalUrl(manga.url))
         val request = lock.withLock {

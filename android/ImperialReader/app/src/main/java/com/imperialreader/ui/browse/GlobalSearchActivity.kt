@@ -1317,7 +1317,7 @@ class GlobalSearchActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity
             )
         }
         searchProgress.text = buildString {
-            append("$completed/${results.size} finished • $active active • $queued queued • $retrying retrying • $failed incomplete")
+            append("$completed/${results.size} source searches finished • $active active • $queued queued • $retrying retrying • $failed incomplete")
             searchDeadlineMessage?.let { append("\n$it") }
         }
         retryFailedButton.isEnabled = !initialSearchInProgress && !retryInProgress &&
