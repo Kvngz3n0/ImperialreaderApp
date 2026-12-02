@@ -1,6 +1,7 @@
 package com.imperialreader.ui.browse
 
 import android.os.Bundle
+import android.content.SharedPreferences
 import android.graphics.Typeface
 import android.text.SpannableString
 import android.text.Spanned
@@ -20,6 +21,8 @@ import com.google.android.material.tabs.TabLayout
 import com.google.android.material.tabs.TabLayoutMediator
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.imperialreader.R
+import com.imperialreader.data.AppPrefs
+import com.imperialreader.util.app
 
 class BrowseFragment : Fragment(R.layout.fragment_browse) {
     private var directoryId = View.NO_ID
@@ -27,6 +30,28 @@ class BrowseFragment : Fragment(R.layout.fragment_browse) {
     internal var searchQuery: String? = null
         private set
     private lateinit var directoryBack: OnBackPressedCallback
+    private val adultPreferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == AppPrefs.SHOW_NSFW_EXT) {
+            view?.post {
+                if (isAdded && view != null && !childFragmentManager.isStateSaved) updateAdultTab()
+            }
+        }
+    }
+
+    private inner class BrowsePagerAdapter(var adultEnabled: Boolean) : FragmentStateAdapter(this@BrowseFragment) {
+        override fun getItemCount() = if (adultEnabled) 4 else 3
+
+        override fun createFragment(position: Int): Fragment =
+            AggregationFragment.create(
+                when (position) {
+                    0 -> FeedKind.LATEST
+                    1 -> FeedKind.EXTENSIONS
+                    2 -> FeedKind.MEDIA
+                    3 -> FeedKind.ADULT
+                    else -> throw IndexOutOfBoundsException("Invalid Browse tab: $position")
+                }
+            )
+    }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
@@ -51,16 +76,7 @@ class BrowseFragment : Fragment(R.layout.fragment_browse) {
         }
         requireActivity().onBackPressedDispatcher.addCallback(viewLifecycleOwner, directoryBack)
 
-        pager.adapter = object : FragmentStateAdapter(this) {
-            override fun getItemCount() = 4
-            override fun createFragment(position: Int): Fragment =
-                when (position) {
-                    0 -> AggregationFragment.create(FeedKind.LATEST)
-                    1 -> AggregationFragment.create(FeedKind.EXTENSIONS)
-                    2 -> AggregationFragment.create(FeedKind.MEDIA)
-                    else -> AggregationFragment.create(FeedKind.ADULT)
-                }
-        }
+        pager.adapter = BrowsePagerAdapter(requireContext().app.prefs.showNsfwExtensions)
         TabLayoutMediator(tabs, pager) { tab, pos ->
             val label = when (pos) {
                 0 -> "LATEST"
@@ -72,6 +88,7 @@ class BrowseFragment : Fragment(R.layout.fragment_browse) {
                 setSpan(StyleSpan(Typeface.BOLD), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
         }.attach()
+        requireContext().app.prefs.sp.registerOnSharedPreferenceChangeListener(adultPreferenceListener)
 
         toolbar.inflateMenu(R.menu.browse_menu)
         toolbar.menu.add("Refresh").setOnMenuItemClickListener {
@@ -126,6 +143,26 @@ class BrowseFragment : Fragment(R.layout.fragment_browse) {
 
             override fun onQueryTextChange(newText: String?): Boolean = true
         })
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updateAdultTab()
+    }
+
+    override fun onDestroyView() {
+        requireContext().app.prefs.sp.unregisterOnSharedPreferenceChangeListener(adultPreferenceListener)
+        super.onDestroyView()
+    }
+
+    private fun updateAdultTab() {
+        val pager = view?.findViewById<ViewPager2>(R.id.pager) ?: return
+        val adapter = pager.adapter as? BrowsePagerAdapter ?: return
+        val enabled = requireContext().app.prefs.showNsfwExtensions
+        if (enabled == adapter.adultEnabled) return
+        if (!enabled && pager.currentItem == 3) pager.setCurrentItem(0, false)
+        adapter.adultEnabled = enabled
+        adapter.notifyDataSetChanged()
     }
 
     private fun applySearch() {
