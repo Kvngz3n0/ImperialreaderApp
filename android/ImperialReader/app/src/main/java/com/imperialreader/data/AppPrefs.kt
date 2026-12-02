@@ -38,6 +38,7 @@ class AppPrefs(context: Context) {
     }
 
     companion object {
+        const val SHOW_NSFW_EXT = "show_nsfw_ext"
         const val READER_LTR = 0
         const val READER_RTL = 1
         const val READER_VERTICAL = 2
@@ -94,7 +95,7 @@ class AppPrefs(context: Context) {
     val volumeKeys: Boolean get() = sp.getBoolean("volume_keys", false)
     val skipDuplicateChaptersAndGaidens: Boolean
         get() = sp.getBoolean("skip_duplicate_chapters_and_gaidens", false)
-    val showNsfwExtensions: Boolean get() = sp.getBoolean("show_nsfw_ext", false)
+    val showNsfwExtensions: Boolean get() = sp.getBoolean(SHOW_NSFW_EXT, false)
 
     val showBrowseEntryCount: Boolean get() = sp.getBoolean("show_browse_entry_count", false)
 
