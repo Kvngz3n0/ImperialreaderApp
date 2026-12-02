@@ -1,5 +1,7 @@
 package com.imperialreader.data.source
 
+import android.util.Log
+import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
@@ -8,7 +10,7 @@ import java.net.URI
 
 internal data class AnikotoServer(val label: String, val dub: Boolean, val linkId: String)
 
-class AnikotoSource : AnimeHttpSource() {
+open class AnikotoSource : AnimeHttpSource() {
     override val id = "anime_anikototv_to"
     override val name = "Anikoto"
     override val baseUrl = BASE
@@ -49,7 +51,13 @@ class AnikotoSource : AnimeHttpSource() {
         }
     }
 
-    override suspend fun getVideoOptions(chapter: SChapter): List<VideoOption> {
+    override suspend fun getVideoOptions(chapter: SChapter): List<VideoOption> =
+        getVideoOptions(chapter, requireSubtitleMetadata = false)
+
+    override suspend fun resolveDownload(chapter: SChapter, dub: Boolean): ChapterPages? =
+        resolveDownloadOptions(chapter, dub, getVideoOptions(chapter, requireSubtitleMetadata = true))
+
+    private suspend fun getVideoOptions(chapter: SChapter, requireSubtitleMetadata: Boolean): List<VideoOption> {
         requireEpisodeUrl(chapter.url)
         val uri = URI(chapter.url)
         val slug = uri.path.trimEnd('/').substringAfterLast("/ep-")
@@ -82,7 +90,15 @@ class AnikotoSource : AnimeHttpSource() {
                 if (embedUri.path.orEmpty().lowercase().let { it.endsWith(".m3u8") || it.endsWith(".mp4") }) {
                     return@VideoOption ChapterPages(listOf(embed), imageHeaders())
                 }
-                val subtitles = megaPlaySubtitles(embed, chapter.url)
+                val subtitles = try {
+                    megaPlaySubtitles(embed, chapter.url)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (requireSubtitleMetadata) throw e
+                    Log.w("AnikotoSource", "Could not load subtitle metadata; continuing playback", e)
+                    emptyList()
+                }
                 val pages = try {
                     resolveEmbed(embed, chapter.url)
                 } catch (e: IOException) {

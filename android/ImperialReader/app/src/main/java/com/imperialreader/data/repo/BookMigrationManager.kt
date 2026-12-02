@@ -2,11 +2,12 @@ package com.imperialreader.data.repo
 
 import androidx.room.withTransaction
 import com.imperialreader.data.book.BookItem
+import com.imperialreader.data.book.BookSource
 import com.imperialreader.data.book.BookSources
 import com.imperialreader.data.db.HistoryEntity
 import com.imperialreader.data.db.MangaEntity
+import com.imperialreader.data.source.SChapter
 import com.imperialreader.data.source.SManga
-import com.imperialreader.data.source.normalizeTitle
 import com.imperialreader.util.app
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -14,18 +15,34 @@ import java.io.IOException
 
 data class BookMigrationResult(val manga: MangaEntity, val copiedChapters: Int, val unmatchedChapters: Int)
 
-class BookMigrationManager(private val repo: MangaRepository) {
+class BookMigrationManager(
+    private val repo: MangaRepository,
+    private val sourceFor: (String) -> BookSource? = BookSources::get
+) {
     suspend fun migrate(from: MangaEntity, target: BookItem): BookMigrationResult =
         withContext(Dispatchers.IO) {
             val app = com.imperialreader.App.instance
-            val source = BookSources.get(target.sourceId)
+            val source = sourceFor(target.sourceId)
                 ?.takeIf { it.isWebNovel }
                 ?: throw IOException("The destination is not a web-novel source")
             val details = source.details(target)
+            val sourceChapters = source.chapters(details)
+            if (sourceChapters.isEmpty()) {
+                throw IOException("${source.name} returned no chapters; migration was not started")
+            }
+            if (sourceChapters.any { it.title.isBlank() || it.url.isBlank() }) {
+                throw IOException("${source.name} returned invalid chapters; migration was not started")
+            }
+            val chapters = sourceChapters.asReversed().mapIndexed { index, chapter ->
+                SChapter(
+                    url = chapter.url,
+                    name = chapter.title,
+                    chapterNumber = index + 1f
+                )
+            }
             val dao = app.db.mangaDao()
-            val existing = dao.find(source.id, details.id)
-            val destination = if (existing == null) {
-                val inserted = repo.getOrCreate(
+            val ready = app.db.withTransaction {
+                val destination = repo.getOrCreate(
                     source.id,
                     SManga(
                         url = details.id,
@@ -35,64 +52,79 @@ class BookMigrationManager(private val repo: MangaRepository) {
                         artist = details.artist,
                         description = details.description,
                         genre = details.genre
-                    )
+                    ),
+                    preserveDownloadPaths = true
                 )
-                inserted
-            } else {
-                existing
+                repo.syncChapters(destination.id, chapters, trackUpdates = true, preserveDownloadPaths = true)
+                val latest = dao.getById(destination.id)
+                    ?: throw IllegalStateException("Migrated book entry disappeared")
+                val updated = latest.copy(
+                    title = if (app.db.chapterDao().getAll(latest.id).any { it.downloaded }) {
+                        latest.title
+                    } else details.title.ifBlank { latest.title },
+                    author = details.author ?: latest.author,
+                    artist = details.artist ?: latest.artist,
+                    description = details.description ?: latest.description,
+                    genre = details.genre ?: latest.genre,
+                    coverUrl = details.coverUrl ?: latest.coverUrl,
+                    favorite = true,
+                    dateAdded = latest.dateAdded.takeIf { it > 0L }
+                        ?: from.dateAdded.takeIf { it > 0L }
+                        ?: System.currentTimeMillis(),
+                    categoryId = latest.categoryId.takeIf { it != 0L } ?: from.categoryId,
+                    initialized = true,
+                    lastUpdate = System.currentTimeMillis()
+                )
+                dao.update(updated)
+                updated
             }
-            val ready = destination.copy(
-                title = details.title,
-                author = details.author ?: destination.author,
-                artist = details.artist ?: destination.artist,
-                description = details.description ?: destination.description,
-                genre = details.genre ?: destination.genre,
-                coverUrl = details.coverUrl ?: destination.coverUrl,
-                favorite = true,
-                dateAdded = destination.dateAdded.takeIf { it > 0L }
-                    ?: from.dateAdded.takeIf { it > 0L }
-                    ?: System.currentTimeMillis(),
-                categoryId = from.categoryId
-            )
-            dao.update(ready)
-            repo.refresh(ready)
 
             val oldChapters = app.db.chapterDao().getAll(from.id)
-            val newChapters = app.db.chapterDao().getAll(destination.id)
-            val oldProgress = oldChapters.filter { it.read || it.bookmark || it.lastPageRead > 0 }
-            val progressByTitle = oldProgress.groupBy { normalizeTitle(it.name) }
-            var copied = 0
+            val newChapters = app.db.chapterDao().getAll(ready.id)
+            val comparison = MigrationChapterMatcher.compare(
+                oldChapters.map(MigrationChapterMatcher::from),
+                newChapters.map(MigrationChapterMatcher::from)
+            )
+            val matches = comparison.pairs.associate { (old, new) ->
+                oldChapters[old].id to newChapters[new].id
+            }
+            val oldById = oldChapters.associateBy { it.id }
+            val newToOld = matches.entries.associate { (old, new) -> new to old }
             val updated = newChapters.map { chapter ->
-                val match = progressByTitle[normalizeTitle(chapter.name)]
-                    ?.maxByOrNull { it.lastPageRead }
-                    ?: return@map chapter
-                copied++
+                val match = newToOld[chapter.id]?.let(oldById::get) ?: return@map chapter
                 chapter.copy(
                     read = chapter.read || match.read,
                     bookmark = chapter.bookmark || match.bookmark,
                     lastPageRead = maxOf(chapter.lastPageRead, match.lastPageRead)
                 )
             }
-            val matchedTitles = newChapters.mapTo(HashSet()) { normalizeTitle(it.name) }
-            val unmatched = oldProgress.map { normalizeTitle(it.name) }.distinct().count { it !in matchedTitles }
-            val oldHistory = app.db.historyDao().latestForManga(from.id)
-            val historyChapter = oldHistory?.let { history ->
-                oldChapters.firstOrNull { it.id == history.chapterId }
-                    ?.let { old -> newChapters.firstOrNull { normalizeTitle(it.name) == normalizeTitle(old.name) } }
-            }
-
+            val changed = updated.filterIndexed { index, chapter -> chapter != newChapters[index] }
+            val oldProgress = oldChapters.filter { it.read || it.bookmark || it.lastPageRead > 0 }
+            val copied = oldProgress.count { it.id in matches }
+            val unmatched = oldProgress.size - copied
             app.db.withTransaction {
-                app.db.chapterDao().updateAll(updated)
-                if (oldHistory != null && historyChapter != null) {
-                    val existingHistory = app.db.historyDao().latestForManga(destination.id)
+                for (chapter in changed) {
+                    val latestChapter = app.db.chapterDao().getById(chapter.id)
+                        ?: throw IllegalStateException("Destination chapter disappeared")
+                    app.db.chapterDao().update(latestChapter.copy(
+                        read = latestChapter.read || chapter.read,
+                        bookmark = latestChapter.bookmark || chapter.bookmark,
+                        lastPageRead = maxOf(latestChapter.lastPageRead, chapter.lastPageRead)
+                    ))
+                }
+                for (oldHistory in app.db.historyDao().forManga(from.id)) {
+                    val historyChapter = matches[oldHistory.chapterId] ?: continue
+                    val existingHistory = app.db.historyDao().forChapter(historyChapter)
                     if (existingHistory == null || oldHistory.lastRead > existingHistory.lastRead) {
-                        app.db.historyDao().deleteForManga(destination.id)
                         app.db.historyDao().upsert(
-                            HistoryEntity(chapterId = historyChapter.id, lastRead = oldHistory.lastRead)
+                            HistoryEntity(id = existingHistory?.id ?: 0, chapterId = historyChapter, lastRead = oldHistory.lastRead)
                         )
                     }
                 }
+                if (!app.prefs.sp.contains("reader_mode_${ready.id}")) {
+                    app.prefs.setReaderModeFor(ready.id, app.prefs.readerModeFor(from.id))
+                }
             }
-            BookMigrationResult(dao.getById(destination.id) ?: ready, copied, unmatched)
+            BookMigrationResult(dao.getById(ready.id) ?: ready, copied, unmatched)
         }
 }

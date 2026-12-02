@@ -1,6 +1,7 @@
 package com.imperialreader.data.repo
 
 import java.text.Normalizer
+import java.util.Locale
 
 /** Title matching used by mass migration's "Auto-match all". Pure functions so they can be unit-tested. */
 object MigrationMatcher {
@@ -11,16 +12,19 @@ object MigrationMatcher {
     const val ACCEPT = 0.72
 
     private val stopWords = setOf("the", "a", "an", "of", "and", "to", "in")
-    private val bracketed = Regex("""[(\[{][^)\]}]*[)\]}]""")
+    private val releaseTag = Regex("""[(\[{]\s*(?:official|official translation|colored|colour(?:ed)?|full color)\s*[)\]}]""", RegexOption.IGNORE_CASE)
     private val nonWord = Regex("""[^\p{L}\p{N}\s]""")
+    private val combiningMarks = Regex("""\p{Mn}+""")
+    private val spaces = Regex("""\s+""")
+    private val installment = Regex("""\b(?:season|part|volume|vol|sequel|prequel|remake|spin off|spinoff|side story|ii|iii|iv|\d+)\b""")
 
     fun normalize(title: String): String {
-        val stripped = Normalizer.normalize(title, Normalizer.Form.NFD).replace(Regex("""\p{Mn}+"""), "")
-        return stripped.lowercase()
-            .replace(bracketed, " ")
+        val stripped = Normalizer.normalize(title, Normalizer.Form.NFD).replace(combiningMarks, "")
+        return stripped.lowercase(Locale.ROOT)
+            .replace(releaseTag, " ")
             .replace("&", " and ")
             .replace(nonWord, " ")
-            .replace(Regex("""\s+"""), " ")
+            .replace(spaces, " ")
             .trim()
     }
 
@@ -30,11 +34,27 @@ object MigrationMatcher {
         val nb = normalize(b)
         if (na.isEmpty() || nb.isEmpty()) return 0.0
         if (na == nb) return 1.0
+        val qualifiersA = installment.findAll(na).map { it.value }.toSet()
+        val qualifiersB = installment.findAll(nb).map { it.value }.toSet()
         val ta = na.split(' ').filter { it !in stopWords }.toSet()
         val tb = nb.split(' ').filter { it !in stopWords }.toSet()
         val jaccard = if (ta.isEmpty() || tb.isEmpty()) 0.0 else ta.intersect(tb).size.toDouble() / ta.union(tb).size
         val edit = 1.0 - levenshtein(na, nb).toDouble() / maxOf(na.length, nb.length)
-        return maxOf(jaccard, edit)
+        val score = maxOf(jaccard, edit)
+        if (qualifiersA != qualifiersB) return minOf(score, ACCEPT - 0.01)
+        if (ta != tb && (ta.containsAll(tb) || tb.containsAll(ta))) return minOf(score, CONFIDENT - 0.01)
+        return score
+    }
+
+    fun score(title: String, author: String?, artist: String?, candidate: String, candidateAuthor: String?, candidateArtist: String?): Double {
+        val titleScore = similarity(title, candidate)
+        if (titleScore < ACCEPT) return titleScore
+        val pairs = listOf(author to candidateAuthor, artist to candidateArtist)
+            .filter { !it.first.isNullOrBlank() && !it.second.isNullOrBlank() }
+        if (pairs.isEmpty()) return titleScore
+        val agrees = pairs.count { normalize(it.first.orEmpty()) == normalize(it.second.orEmpty()) }
+        return if (agrees != pairs.size) minOf(titleScore, CONFIDENT - 0.01)
+        else minOf(1.0, titleScore * 0.95 + 0.05)
     }
 
     private fun levenshtein(a: String, b: String): Int {

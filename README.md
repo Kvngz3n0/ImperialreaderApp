@@ -2,7 +2,7 @@
 
 Imperial Reader is an Android app for discovering and reading manga, manhwa, manhua, comics, EPUB books, and web novels, as well as watching anime and other supported media. It brings online catalogs, downloaded chapters, and your own local files together in one library.
 
-The [V19 maintenance build](https://github.com/Kvngz3n0/ImperialreaderApp/releases/tag/V19) (version code 35) adds reversible chapter swipes, moves download-file deletion off the UI thread, fixes chapter pagination for ManhwaHub and MangaHot and reader-page pagination for MangaTown, and adds MegaPlay caption downloads. Build 35 protects chapter read and bookmark state during refresh, and shows actions when a downloaded chapter is swiped; device verification is still needed. Previously downloaded episodes are not automatically updated: delete the affected episode download and download it again as Sub to fetch available captions. Offline playback has not yet been verified on a device. It does not fix all previously reported issues. It uses a different debug signing certificate from [V18](https://github.com/Kvngz3n0/ImperialreaderApp/releases/tag/V9) and cannot update it in place. Back up your data before uninstalling V18; uninstalling can erase app data and private downloads. The build 35 source ZIP contains the exact build source.
+The current V19 main-branch source uses version code 36 and supports Android 8.0 (API 26) and later. This README describes the current codebase; APK releases are published separately.
 
 > Online catalogs are third-party sites and services. Their availability, content, and site layouts can change; a source that stops working may need to be disabled or replaced.
 
@@ -47,19 +47,19 @@ PDFs open in a paged reader with page navigation and saved progress. You can als
 - Rule34 World is listed under **Media**. MioHentai lists individual video titles and uses the anime player; previously saved studio entries remain accessible.
 - AnimeFlixer series appear under **Media** and use the native player with stream discovery. Its catalog includes series only; playback and downloads depend on individual video hosts.
 - Atsumaru appears under **Sources** with its non-adult comic catalog, chapters and reader images. Its latest tab shows recently added titles.
-- Anikoto appears under **Media** with separate sub/dub servers in the native player. Image-wrapped downloaded streams are prepared in temporary app cache for offline playback, which requires enough free space for a second copy while playing. Stream discovery and downloads depend on the video host and require local verification.
+- Anikoto appears under **Media** with separate sub/dub servers in the native player. Available MegaPlay captions are included in supported offline downloads; playback continues if optional caption metadata cannot be loaded. Image-wrapped downloaded streams are prepared in temporary app cache for offline playback, which requires enough free space for a second copy while playing. Stream discovery and downloads depend on the video host and require local verification.
 - Search across online catalogs from **Browse** or from the library's global search. Global search preserves same-title results from separate catalogs, combines manga sources when requested, and offers optional genre/tag and artist filters.
 - Global search offers separate **Sources**, **Extensions**, and **Media** selections. Migration lists identify media destinations and search creator-based sources by creator.
 - Add a custom manga site by name and URL. Imperial Reader attempts to detect supported site engines when you first open it.
 - Enable or disable sources and open a source in the in-app WebView. The app attempts to resolve Cloudflare challenges in a WebView and shares its cookies with network requests. If that fails, open the site in the WebView, complete any challenge, and retry. This does not guarantee access or compatibility with every site.
-- Adult (18+) sources and ratings are hidden by default and can be enabled in Settings after age confirmation.
+- The Adult Browse tab, sources, and applicable ratings are hidden by default and can be enabled in Settings after age confirmation. Hiding the tab does not remove Adult library entries or downloads.
 - Tap a genre tag on a title to copy it, search the library, or search globally. Long genre lists have **Show more** and **Show less** controls.
 
 ### Organize your library
 
 - Save titles to your library and group them into custom categories.
 - Search, sort, and filter library entries, including by unread chapters, bookmarks, and downloaded chapters.
-- Select multiple titles to move them between categories, remove them, or queue reviewed bulk migration matches. Manga, web-novel, and catalog-backed book entries use their compatible migration/import paths.
+- Select multiple titles to move them between categories, remove them, or review bulk migration matches. Manga migrations match chapters and transfer read/bookmark/progress/history without creating duplicate destinations or chapters. Replacing a manga entry verifies the transfer before removing the original and lets you keep or delete its downloads; interrupted cleanup can be retried. Bulk migration and web-novel/catalog imports retain their originals.
 - See unread and downloaded/local badges, with display options in Settings.
 - See series publication states as ongoing, completed, hiatus, or axed when a source provides status information.
 - Refresh a title's chapter list or update the library for new chapters.
@@ -71,7 +71,8 @@ PDFs open in a paged reader with page navigation and saved progress. You can als
 - Use double-tap zoom in the image reader. Direct video pages have playback controls, including seeking and speed, where supported.
 - The **General** gallery on supported sources identifies photos and videos where possible and lets you save available media. A gallery search displays individual posts; searches in creator-oriented tabs find creators.
 - Watch anime with episode navigation, server selection, and SUB/DUB selection where available. Some sources use their website's player; downloadable episodes require a direct playable stream.
-- Web-based anime players have a **Reload** control to recover from an unwanted page or stalled player without leaving the episode. Captions exposed by MegaPlay are included in supported offline downloads; availability depends on the selected server.
+- Web-based anime players have a **Reload** control and filter known advertising hosts and popups so an ad does not require leaving the episode; this is not a guarantee against every ad. Captions exposed by MegaPlay are included in supported offline downloads when available from the selected server.
+- Pawchive video pages report platform-detected missing video tracks and offer a retry action. Actual stream and decoder compatibility still requires device playback verification.
 - Bookmark chapters, mark chapters read or unread, and see reading history. Swipe left on an undownloaded chapter to toggle its bookmark, or right to toggle its read state. Swiping a downloaded chapter opens actions for read/unread, bookmarking, or deleting its download. Incognito mode disables reading-history entries.
 - Queue chapter downloads, follow the queue in **More**, and read downloaded chapters offline.
 - Browse and read EPUBs and web novels, seek between EPUB sections, resume saved chapter/page progress, adjust text size and theme, and listen with device text-to-speech.
@@ -89,7 +90,7 @@ PDFs open in a paged reader with page navigation and saved progress. You can als
 
 ### Browse aggregation
 
-Browse offers Latest, Novels, Media and Adult sections. Latest and Media aggregate enabled regular sources; Novels aggregates the EPUB, PDF and web-novel catalogs (entries open through the existing book flow); Adult uses enabled 18+ sources only when the existing age-confirmed setting is on. Mixed-content providers such as MangaDex are never excluded; they appear in Latest and, when 18+ is enabled, also in Adult. Sources are classified by their existing source-level flags; mixed-content providers without item ratings cannot be independently filtered by the feed.
+Browse offers Latest, Novels, Media and Adult sections. Latest and Media aggregate enabled regular sources; Novels aggregates the EPUB, PDF and web-novel catalogs (entries open through the existing book flow); the Adult tab is shown only when the existing age-confirmed 18+ setting is on. Mixed-content providers such as MangaDex are never excluded; they appear in Latest and, when 18+ is enabled, also in Adult. Sources are classified by their existing source-level flags; mixed-content providers without item ratings cannot be independently filtered by the feed.
 
 Use **Manage sources** in the Browse three-dot menu to open the existing reading or media source directory, or the Novel catalogue; **Refresh** is in the same menu and pull-down refresh also works. Long-press an aggregated card to browse its provider. Source pages are interleaved by source position because the shared result model does not expose update timestamps. Feeds load more entries and retry failed sources automatically when you scroll near the bottom. The fetched-entry count and failure details are hidden unless enabled in More → Settings → Show number of entries fetched; Cloudflare challenges are shown regardless. Searching from Browse searches the current section in place and respects the global search concurrency setting.
 

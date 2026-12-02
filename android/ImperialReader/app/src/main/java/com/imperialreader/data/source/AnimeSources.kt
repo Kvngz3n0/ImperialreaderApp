@@ -144,7 +144,12 @@ abstract class AnimeHttpSource : HttpSource() {
      * the .m3u8 read out; if that fails a hidden WebView watches the page's requests instead.
      */
     override suspend fun resolveDownload(chapter: SChapter, dub: Boolean): ChapterPages? {
-        val options = getVideoOptions(chapter)
+        return resolveDownloadOptions(chapter, dub, getVideoOptions(chapter))
+    }
+
+    protected suspend fun resolveDownloadOptions(
+        chapter: SChapter, dub: Boolean, options: List<VideoOption>
+    ): ChapterPages? {
         if (options.isEmpty()) return null
         val wanted = options.filter { it.dub == dub }.ifEmpty {
             if (dub) throw IOException("No dub available for ${chapter.name}") else options

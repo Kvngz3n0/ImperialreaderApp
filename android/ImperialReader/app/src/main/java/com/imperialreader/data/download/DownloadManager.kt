@@ -3,6 +3,7 @@ package com.imperialreader.data.download
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.Log
 import androidx.documentfile.provider.DocumentFile
 import com.imperialreader.data.db.ChapterEntity
 import com.imperialreader.data.db.MangaEntity
@@ -80,6 +81,7 @@ class DownloadManager(private val ctx: Context) {
     private val activeCalls = mutableMapOf<Long, MutableSet<Call>>()
     private val queuePreferences by lazy { ctx.getSharedPreferences(QUEUE_PREFS, Context.MODE_PRIVATE) }
     private var restoringQueue = true
+    private var migrationCleanup = false
 
     private val _progress = MutableStateFlow<Map<Long, Int>>(emptyMap())
     val progress: StateFlow<Map<Long, Int>> = _progress
@@ -172,6 +174,11 @@ class DownloadManager(private val ctx: Context) {
 
     @Synchronized
     fun enqueue(manga: MangaEntity, chapters: List<ChapterEntity>, dub: Boolean? = null) {
+        if (migrationCleanup) {
+            Log.w("DownloadManager", "Download rejected while migration cleanup is running")
+            _errors.tryEmit("Download unavailable while migration cleanup is running; retry shortly")
+            return
+        }
         for (c in chapters) {
             // an explicit sub/dub request may add the other language to an already downloaded episode
             if ((c.downloaded && dub == null) || _progress.value.containsKey(c.id) || failedTasks.containsKey(c.id)) continue
@@ -281,6 +288,11 @@ class DownloadManager(private val ctx: Context) {
 
     @Synchronized
     private fun retryFailedTasks(shouldRetry: (FailedTask) -> Boolean): Int {
+        if (migrationCleanup) {
+            Log.w("DownloadManager", "Download retry rejected while migration cleanup is running")
+            _errors.tryEmit("Download unavailable while migration cleanup is running; retry shortly")
+            return 0
+        }
         val retry = failedTasks.values.filter(shouldRetry)
         retry.forEach { failed ->
             val id = failed.task.chapter.id
@@ -718,6 +730,20 @@ class DownloadManager(private val ctx: Context) {
 
     private fun isCancelled(chapterId: Long): Boolean =
         synchronized(this) { chapterId in cancelledChapterIds }
+
+    internal suspend fun <T> withIdleDownloads(block: suspend () -> T): T {
+        synchronized(this) {
+            if (migrationCleanup || restoringQueue || activeTasks.isNotEmpty() || queue.isNotEmpty()) {
+                throw IOException("Wait for queued and active downloads to finish before migration cleanup")
+            }
+            migrationCleanup = true
+        }
+        try {
+            return block()
+        } finally {
+            synchronized(this) { migrationCleanup = false }
+        }
+    }
 
     suspend fun deleteDownload(manga: MangaEntity, chapter: ChapterEntity) = withContext(Dispatchers.IO) {
         val dir = ctx.app.storage.chapterDir(manga, chapter, create = false)

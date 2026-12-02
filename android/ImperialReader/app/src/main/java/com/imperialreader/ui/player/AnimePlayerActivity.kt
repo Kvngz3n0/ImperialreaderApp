@@ -16,6 +16,8 @@ import android.view.WindowManager
 import android.util.Log
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -42,6 +44,7 @@ import androidx.media3.ui.PlayerView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.imperialreader.data.db.ChapterEntity
 import com.imperialreader.data.source.ChapterPages
+import com.imperialreader.data.source.MediaWebProtection
 import com.imperialreader.data.source.SChapter
 import com.imperialreader.data.source.SManga
 import com.imperialreader.data.source.SubtitleTrack
@@ -112,6 +115,7 @@ class AnimePlayerActivity : AppCompatActivity() {
     private lateinit var btnReload: TextView
 
     private var chapterId = 0L
+    private var sourceId = ""
     private var episodeWasRead = false
     private var episodes: List<ChapterEntity> = emptyList() // oldest -> newest
     private var index = 0
@@ -119,6 +123,7 @@ class AnimePlayerActivity : AppCompatActivity() {
     private var optionIndex = 0
     private var pendingStartMs = 0L
     private var webPlayer: WebView? = null
+    private var webNavigationHost: String? = null
     private var readingRecorder: ReadingSessionRecorder? = null
     private var playerActivityStarted = false
     private var webEpisodeEnded = false
@@ -358,6 +363,7 @@ class AnimePlayerActivity : AppCompatActivity() {
                 val m = app.db.mangaDao().getById(ch.mangaId) ?: throw IOException("Title not found")
                 val source = app.sources.get(m.source) ?: throw IOException("Source '${m.source}' is not available")
                 chapterId = id
+                sourceId = source.id
                 episodeWasRead = ch.read
                 startReadingSession(m.id, id)
                 episodes = dao.getAll(m.id).sortedByDescending { it.sourceOrder }
@@ -594,12 +600,39 @@ class AnimePlayerActivity : AppCompatActivity() {
         webEpisodeEnded = false
         webPositionMs = 0L
         webDurationMs = 0L
+        webNavigationHost = null
         val web = webPlayer ?: WebView(this).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
+            settings.javaScriptCanOpenWindowsAutomatically = false
+            settings.setSupportMultipleWindows(true)
             webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(
+                    view: WebView,
+                    request: WebResourceRequest
+                ): WebResourceResponse? =
+                    if (MediaWebProtection.blocks(request.url.toString())) {
+                        MediaWebProtection.blockedResponse()
+                    } else {
+                        null
+                    }
+
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    val target = request.url.toString()
+                    return MediaWebProtection.blockNavigation(target) ||
+                        (sourceId == "animepahetv_to" &&
+                            MediaWebProtection.blockCrossHostNavigation(
+                                target,
+                                request.isForMainFrame,
+                                webNavigationHost
+                            ))
+                }
+
                 override fun onPageFinished(view: WebView, url: String?) {
+                    if (webNavigationHost == null && url != null && view.visibility == View.VISIBLE && view.url == url) {
+                        webNavigationHost = MediaWebProtection.navigationHost(url)
+                    }
                     handler.removeCallbacks(webPlaybackProbe)
                     view.evaluateJavascript(
                         "(function(){var v=document.querySelector('video');if(v){var p=v.play();if(p&&p.catch)p.catch(function(){})}})()",
@@ -609,7 +642,14 @@ class AnimePlayerActivity : AppCompatActivity() {
                     tapWebPlayerToStart(view)
                 }
             }
-            webChromeClient = WebChromeClient()
+            webChromeClient = object : WebChromeClient() {
+                override fun onCreateWindow(
+                    view: WebView,
+                    isDialog: Boolean,
+                    isUserGesture: Boolean,
+                    resultMsg: android.os.Message
+                ): Boolean = false
+            }
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             webPlayer = this
         }
@@ -623,6 +663,7 @@ class AnimePlayerActivity : AppCompatActivity() {
         topBar.visibility = View.VISIBLE
         spinner.visibility = View.GONE
         message.visibility = View.GONE
+        web.stopLoading()
         web.loadUrl(url, headers)
     }
 

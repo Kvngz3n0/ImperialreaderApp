@@ -2,7 +2,7 @@
 
 Imperial Reader is an Android reader for manga, manhwa, comics, EPUBs, and web novels, with support for anime and other media. It combines online sources and book catalogs with a local library, downloads, reading history, and backups.
 
-The [V19 maintenance build](https://github.com/Kvngz3n0/ImperialreaderApp/releases/tag/V19) (version code 35) supports Android 8.0 / API 26 and later. It adds reversible chapter swipes, moves download-file deletion off the UI thread, fixes chapter pagination for ManhwaHub and MangaHot and reader-page pagination for MangaTown, and adds MegaPlay caption downloads. Build 35 protects chapter read and bookmark state during refresh, and opens an actions menu when a downloaded chapter is swiped; device verification is still needed. Other reported issues remain unresolved. Previously downloaded episodes are not automatically updated: delete the affected episode download and download it again as Sub to fetch available captions. Offline playback has not yet been verified on a device. It uses a different debug signing certificate from [V18](https://github.com/Kvngz3n0/ImperialreaderApp/releases/tag/V9) and cannot update it in place. Back up your data before uninstalling V18; uninstalling can erase app data and private downloads. The build 35 source ZIP contains the exact build source.
+The current V19 main-branch source uses version code 36 and supports Android 8.0 (API 26) and later. This README describes the current codebase; APK releases are published separately.
 
 ## Current features
 
@@ -12,7 +12,7 @@ The [V19 maintenance build](https://github.com/Kvngz3n0/ImperialreaderApp/releas
 - Manage reading and media sources and open the **Novel catalogue** from Browse's three-dot menu. Add custom WordPress-based sites and enable or disable sources.
 - Search the library and available sources with Global Search. Results load progressively, can be retried after temporary source failures, and can be filtered or grouped by title/source.
 - Browse built-in EPUB, PDF, and web-novel catalogs in **Browse → Novels**. Catalogs without a latest feed use popular listings. Imperial Reader does not install or execute Mihon/Keiyoushi APK extensions.
-- Adult sources and applicable ratings are hidden until enabled in Settings with age confirmation.
+- The Adult Browse tab, sources, and applicable ratings are hidden by default until enabled in Settings with age confirmation. Hiding the tab does not remove Adult library entries or downloads.
 - Mixed-content providers without per-entry ratings cannot be reliably separated: MangaDex can show adult-rated results in Latest when 18+ is enabled.
 - Entry counts and source failure details are hidden by default; enable **Show number of entries fetched** in Settings to show them. Detected Cloudflare challenges are shown regardless.
 - Third-party catalogs can change or require an in-app WebView challenge. Availability is not guaranteed. QiManga is integrated but its live API could not be verified because it returned HTTP 403.
@@ -21,7 +21,7 @@ The [V19 maintenance build](https://github.com/Kvngz3n0/ImperialreaderApp/releas
 
 - Organize entries with categories, filters, sorting, unread/bookmark/download badges, and chapter status/progress.
 - Source-provided publication statuses distinguish **Ongoing**, **Completed**, **Hiatus**, and **Axed**.
-- Select multiple entries to change categories, remove entries, or review and run compatible bulk migrations. Manga, web novels, and catalog-backed book entries use separate migration/import paths; original entries are kept.
+- Select multiple entries to change categories, remove entries, or review bulk migration matches. Manga migrations match chapters and transfer read/bookmark/progress/history without creating duplicate destinations or chapters. Replacing a manga entry verifies the transfer before removing the original and lets you keep or delete its downloads; interrupted cleanup can be retried. Bulk migration and web-novel/catalog imports retain their originals.
 - Refresh chapter lists or update the library for newly published chapters.
 
 ### Readers and downloads
@@ -29,7 +29,8 @@ The [V19 maintenance build](https://github.com/Kvngz3n0/ImperialreaderApp/releas
 - Read comics in left-to-right, right-to-left, or vertical/webtoon modes. The image reader supports double-tap zoom, page seeking, chapter navigation, reader progress, and optional screen-edge or volume-key controls.
 - WEBTOON audio is played when an episode provides a supported audio URL; episodes without audio continue as image chapters.
 - Direct MP4 pages use native playback controls. Chapter downloads preserve MP4 files as video instead of renaming them as images.
-- Web-based anime players provide a Reload control. MegaPlay caption tracks are included in supported offline downloads when provided by the server.
+- Web-based anime players provide a Reload control and filter known advertising hosts and popups; this is not a guarantee against every ad. Available MegaPlay caption tracks are included in supported offline downloads.
+- Pawchive video pages report platform-detected missing video tracks and offer a retry action. Actual stream and decoder compatibility still requires device playback verification.
 - Download chapters for offline reading. The queue supports pause/resume and exposes progress in **More**.
 - Read EPUBs with section navigation, saved progress, a contents list, adjustable text size, light/dark/sepia themes, and text-to-speech. Web-novel chapters can be packaged as EPUBs.
 - Read local PDFs with saved page progress.
