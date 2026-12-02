@@ -49,21 +49,38 @@ open class MangaBallSource : HttpSource() {
     override suspend fun getChapters(manga: SManga): List<SChapter> {
         val titleId = details(manga.url).optString("id").takeIf { it.matches(IDENTIFIER) }
             ?: throw IOException("MangaBall returned an invalid title ID")
-        val homepage = getString("$BASE/")
-        val token = Jsoup.parse(homepage).selectFirst("meta[name=csrf-token]")?.attr("content")
-            ?.takeIf(String::isNotBlank) ?: throw IOException("MangaBall did not provide a session token; open the site in WebView and retry")
-        val text = postChapterList(
-            "$BASE/api/v1/chapter/chapter-listing-by-title-id/",
-            mapOf("title_id" to titleId),
-            xhr + mapOf("X-CSRF-TOKEN" to token, "Accept" to "application/json")
-        )
-        val response = JSONObject(text)
-        val data = response.optJSONArray("ALL_CHAPTERS") ?: response.optJSONArray("data")
-            ?: throw IOException("MangaBall did not return chapters")
-        return parseChapters(data).also { if (it.isEmpty()) throw IOException("MangaBall returned no English chapters for ${manga.title}") }
+        val headers = xhr + mapOf("Accept" to "application/json", "Referer" to "$BASE/", "Origin" to BASE)
+        val response = try {
+            postChapterJson("$BASE/api/v1/chapter/chapter-listing-by-title-id", JSONObject().put("title_id", titleId).toString(), headers)
+                .let(::parseChapterResponse)
+        } catch (e: HttpStatusException) {
+            if (e.code !in LEGACY_FALLBACK_CODES) throw e
+            null
+        } ?: legacyChapterResponse(titleId, headers)
+        return chaptersOrError(response, manga.title)
     }
 
-    protected open suspend fun postChapterList(
+    /** Older deployments accepted a CSRF-protected form post instead of a JSON body. */
+    private suspend fun legacyChapterResponse(titleId: String, headers: Map<String, String>): JSONArray {
+        val token = Jsoup.parse(getString("$BASE/")).selectFirst("meta[name=csrf-token]")?.attr("content")
+            ?.takeIf(String::isNotBlank) ?: throw IOException("MangaBall did not provide a session token; open the site in WebView and retry")
+        val text = postChapterForm(
+            "$BASE/api/v1/chapter/chapter-listing-by-title-id/",
+            mapOf("title_id" to titleId),
+            headers + ("X-CSRF-TOKEN" to token)
+        )
+        return parseChapterResponse(text) ?: throw IOException("MangaBall returned an unrecognised chapter response")
+    }
+
+    private fun chaptersOrError(rows: JSONArray, title: String): List<SChapter> {
+        if (rows.length() == 0) throw IOException("MangaBall lists no chapters for $title")
+        return parseChapters(rows).ifEmpty { throw IOException("MangaBall returned no English chapters for $title") }
+    }
+
+    protected open suspend fun postChapterJson(url: String, json: String, headers: Map<String, String>): String =
+        postJsonString(url, json, headers)
+
+    protected open suspend fun postChapterForm(
         url: String,
         form: Map<String, String>,
         headers: Map<String, String>
@@ -96,6 +113,7 @@ open class MangaBallSource : HttpSource() {
         private const val BASE = "https://$HOST"
         // Keep stored identities stable across the provider's domain redirect.
         private const val IDENTITY_BASE = "https://mangaball.com"
+        private val LEGACY_FALLBACK_CODES = setOf(400, 404, 405, 415, 419, 422)
         private val IDENTIFIER = Regex("""[A-Za-z0-9_-]+""")
 
         private fun strings(a: JSONArray?): String? = a?.let {
@@ -127,6 +145,12 @@ open class MangaBallSource : HttpSource() {
                 SManga("$IDENTITY_BASE/title-detail/$id", title, thumbnailUrl = cover(item))
             }.distinctBy { it.url }
             return MangasPage(entries, pagination.optInt("page") < pagination.optInt("total_pages"))
+        }
+
+        /** Returns the chapter rows from either the current (`data`) or legacy (`ALL_CHAPTERS`) shape, or null if neither is present. */
+        internal fun parseChapterResponse(text: String): JSONArray? {
+            val json = runCatching { JSONObject(text) }.getOrNull() ?: throw IOException("MangaBall returned a non-JSON chapter response")
+            return json.optJSONArray("data") ?: json.optJSONArray("ALL_CHAPTERS")
         }
 
         fun parseChapters(data: JSONArray): List<SChapter> =

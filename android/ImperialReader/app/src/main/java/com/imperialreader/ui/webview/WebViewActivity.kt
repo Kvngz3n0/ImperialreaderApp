@@ -3,12 +3,14 @@ package com.imperialreader.ui.webview
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.ProgressBar
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import com.google.android.material.appbar.MaterialToolbar
 import com.imperialreader.R
@@ -37,6 +39,10 @@ class WebViewActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity() {
         val progress = findViewById<ProgressBar>(R.id.progress)
         web = findViewById(R.id.web)
         toolbar.setNavigationOnClickListener { finish() }
+        toolbar.inflateMenu(R.menu.webview_menu)
+        toolbar.setOnMenuItemClickListener {
+            if (it.itemId == R.id.action_open_in_browser) openInBrowser() else false
+        }
 
         val cookies = CookieManager.getInstance()
         cookies.setAcceptCookie(true)
@@ -64,6 +70,22 @@ class WebViewActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity() {
         })
 
         web.loadUrl(intent.getStringExtra(EXTRA_URL).orEmpty())
+    }
+
+    /** Uses the page currently shown (after redirects/navigation); the WebView itself is left untouched. */
+    private fun openInBrowser(): Boolean {
+        if (isFinishing || isDestroyed) return true
+        val result = ExternalBrowser.open(web.url ?: web.originalUrl) { url ->
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
+        }
+        when (result) {
+            ExternalBrowser.Result.OPENED -> Unit
+            ExternalBrowser.Result.UNSUPPORTED_URL ->
+                Toast.makeText(this, "This page can't be opened in a browser", Toast.LENGTH_SHORT).show()
+            ExternalBrowser.Result.NO_BROWSER ->
+                Toast.makeText(this, "No browser app found", Toast.LENGTH_SHORT).show()
+        }
+        return true
     }
 
     override fun onPause() {

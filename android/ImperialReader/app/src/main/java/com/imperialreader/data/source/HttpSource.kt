@@ -5,6 +5,7 @@ import com.imperialreader.data.network.await
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
@@ -50,6 +51,17 @@ abstract class HttpSource : Source {
         }
         return execute(Request.Builder().url(absoluteUrl(url)).post(body), headers)
     }
+
+    /** Sends a JSON body with a bare `application/json` content type (some APIs reject a charset). */
+    protected suspend fun postJsonString(
+        url: String,
+        json: String,
+        headers: Map<String, String> = emptyMap()
+    ): String = execute(
+        Request.Builder().url(absoluteUrl(url))
+            .post(json.toByteArray(Charsets.UTF_8).toRequestBody("application/json".toMediaType())),
+        headers
+    )
 
     private suspend fun execute(builder: Request.Builder, headers: Map<String, String>): String =
         withContext(Dispatchers.IO) {

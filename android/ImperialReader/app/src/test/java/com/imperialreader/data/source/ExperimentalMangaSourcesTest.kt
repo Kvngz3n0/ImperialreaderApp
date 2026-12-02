@@ -58,27 +58,108 @@ class ExperimentalMangaSourcesTest {
         assertArrayEquals(plain, ToonkotsuSource.pageCipher(pages[0].key!!, pages[0].nonce!!).doFinal(encrypted))
     }
 
-    @Test
-    fun mangaballUsesCurrentChapterEndpointAndSessionToken() = runBlocking {
-        val source = object : MangaBallSource() {
-            override suspend fun getString(url: String, headers: Map<String, String>): String = when (url) {
-                "https://mangaball.net/api/v1/title/detail/abc" -> """{"data":{"id":"abc"}}"""
+    private class FakeMangaBall(
+        private val json: (String) -> String = { throw IOException("JSON not expected") },
+        private val form: (Map<String, String>, Map<String, String>) -> String = { _, _ -> throw IOException("form not expected") },
+    ) : MangaBallSource() {
+        val requests = mutableListOf<String>()
+        override suspend fun getString(url: String, headers: Map<String, String>): String {
+            requests += "GET $url"
+            return when (url) {
+                "https://mangaball.net/api/v1/title/detail/abc" ->
+                    """{"data":{"id":"abc","name":"Example","author":[{"name":"An Author"}]}}"""
                 "https://mangaball.net/" -> """<meta name="csrf-token" content="test-token">"""
                 else -> throw IOException("Unexpected request $url")
             }
-
-            override suspend fun postChapterList(
-                url: String, form: Map<String, String>, headers: Map<String, String>
-            ): String {
-                assertEquals("https://mangaball.net/api/v1/chapter/chapter-listing-by-title-id/", url)
-                assertEquals(mapOf("title_id" to "abc"), form)
-                assertEquals("test-token", headers["X-CSRF-TOKEN"])
-                return """{"ALL_CHAPTERS":[{"number_float":1.5,"translations":[{"id":"chapter-1","language":"en","name":"Start"}]}]}"""
-            }
         }
-        val chapters = source.getChapters(SManga("https://mangaball.com/title-detail/abc", "Example"))
-        assertEquals("https://mangaball.com/chapter-detail/chapter-1", chapters.single().url)
-        assertEquals("Chapter 1.5 - Start", chapters.single().name)
+        override suspend fun postChapterJson(url: String, json: String, headers: Map<String, String>): String {
+            requests += "POST-JSON $url"
+            assertEquals("https://mangaball.net/api/v1/chapter/chapter-listing-by-title-id", url)
+            assertEquals("abc", JSONObject(json).getString("title_id"))
+            assertEquals("XMLHttpRequest", headers["X-Requested-With"])
+            assertEquals("https://mangaball.net/", headers["Referer"])
+            return json(json)
+        }
+        override suspend fun postChapterForm(url: String, form: Map<String, String>, headers: Map<String, String>): String {
+            requests += "POST-FORM $url"
+            assertEquals("https://mangaball.net/api/v1/chapter/chapter-listing-by-title-id/", url)
+            return form(form, headers)
+        }
+    }
+
+    private val entry = SManga("https://mangaball.com/title-detail/abc", "Example")
+
+    @Test
+    fun mangaballPostsJsonTitleIdAndParsesFlatChapterList() = runBlocking {
+        val source = FakeMangaBall(json = {
+            """{"data":[
+                {"id":"c1","number":1,"name":"Start","lang":"en","group":{"name":"Group"}},
+                {"id":"c3","number":3,"lang":"en"},
+                {"id":"c2","number":2,"lang":"en"},
+                {"id":"cf","number":2,"lang":"fr"}]}"""
+        })
+        val chapters = source.getChapters(entry)
+        assertEquals(listOf("Chapter 3", "Chapter 2", "Chapter 1 - Start"), chapters.map { it.name })
+        assertEquals("https://mangaball.com/chapter-detail/c3", chapters[0].url)
+        assertEquals("Group", chapters[2].scanlator)
+        assertEquals(listOf("GET https://mangaball.net/api/v1/title/detail/abc", "POST-JSON https://mangaball.net/api/v1/chapter/chapter-listing-by-title-id"), source.requests)
+    }
+
+    @Test
+    fun mangaballFallsBackToCsrfFormWhenJsonEndpointRejectsRequest() = runBlocking {
+        for (code in listOf(400, 405, 419, 422)) {
+            val source = FakeMangaBall(
+                json = { throw HttpStatusException(code, "https://mangaball.net/x") },
+                form = { form, headers ->
+                    assertEquals(mapOf("title_id" to "abc"), form)
+                    assertEquals("test-token", headers["X-CSRF-TOKEN"])
+                    """{"ALL_CHAPTERS":[{"number_float":1.5,"translations":[{"id":"chapter-1","language":"en","name":"Start"}]}]}"""
+                }
+            )
+            val chapter = source.getChapters(entry).single()
+            assertEquals("https://mangaball.com/chapter-detail/chapter-1", chapter.url)
+            assertEquals("Chapter 1.5 - Start", chapter.name)
+        }
+    }
+
+    @Test
+    fun mangaballFallsBackWhenJsonResponseLacksChapterArray() = runBlocking {
+        val source = FakeMangaBall(
+            json = { """{"code":422,"message":"title_id is required"}""" },
+            form = { _, _ -> """{"data":[{"id":"c1","number":1,"lang":"en"}]}""" }
+        )
+        assertEquals(1, source.getChapters(entry).size)
+    }
+
+    @Test
+    fun mangaballDoesNotHideServerOrNetworkErrorsAsEmptyLists() = runBlocking {
+        val server = FakeMangaBall(json = { throw HttpStatusException(500, "u") })
+        val error = runCatching { server.getChapters(entry) }.exceptionOrNull()
+        assertTrue(error is HttpStatusException && error.code == 500)
+        assertTrue(server.requests.none { it.startsWith("POST-FORM") })
+        val offline = FakeMangaBall(json = { throw IOException("offline") })
+        assertEquals("offline", runCatching { offline.getChapters(entry) }.exceptionOrNull()?.message)
+    }
+
+    @Test
+    fun mangaballDistinguishesEmptyForeignAndMalformedChapterResponses() = runBlocking {
+        fun failure(body: String) = runCatching {
+            runBlocking { FakeMangaBall(json = { body }, form = { _, _ -> body }).getChapters(entry) }
+        }.exceptionOrNull()?.message.orEmpty()
+        assertTrue(failure("""{"data":[]}""").contains("lists no chapters"))
+        assertTrue(failure("""{"data":[{"id":"c1","number":1,"lang":"fr"}]}""").contains("no English chapters"))
+        assertTrue(failure("not json").contains("non-JSON"))
+        assertTrue(failure("""{"unexpected":true}""").contains("unrecognised"))
+    }
+
+    @Test
+    fun mangaballChapterListIsNotPaginatedAndKeepsDescendingOrder() {
+        val rows = JSONArray((1..120).map { JSONObject("""{"id":"c$it","number":$it,"lang":"en"}""") })
+        val chapters = MangaBallSource.parseChapters(rows)
+        assertEquals(120, chapters.size)
+        assertEquals(120f, chapters.first().chapterNumber)
+        assertEquals(1f, chapters.last().chapterNumber)
+        assertTrue(MangaBallSource.parseChapterResponse("""{"x":1}""") == null)
     }
 
     @Test
