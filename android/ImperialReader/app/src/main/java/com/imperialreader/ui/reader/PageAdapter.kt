@@ -7,9 +7,13 @@ import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaFormat
+import android.media.MediaPlayer
 import android.net.Uri
+import android.util.Log
 import android.view.GestureDetector
 import android.view.MotionEvent
+import android.view.SurfaceHolder
 import android.view.View
 import android.view.ViewGroup
 import android.view.Gravity
@@ -33,6 +37,11 @@ import com.imperialreader.R
 import com.imperialreader.data.source.MangaFirePageTransform
 import com.imperialreader.util.dp
 import kotlin.math.min
+
+internal fun missingVideoTrack(trackTypes: List<Int>): Boolean =
+    MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO in trackTypes &&
+        MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_VIDEO !in trackTypes &&
+        MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_UNKNOWN !in trackTypes
 
 class ZoomablePageImageView(context: Context, private val webtoonMode: Boolean) : AppCompatImageView(context) {
     private val pageMatrix = Matrix()
@@ -265,6 +274,21 @@ class PageAdapter(
         val video = VideoView(ctx).apply {
             layoutParams = FrameLayout.LayoutParams(match, match, Gravity.CENTER)
             visibility = View.GONE
+        }
+        if (sourceId == "pawchive_pw") {
+            video.holder.addCallback(object : SurfaceHolder.Callback {
+                override fun surfaceCreated(holder: SurfaceHolder) {
+                    Log.d("PawchiveVideo", "Video surface created")
+                }
+
+                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                    Log.d("PawchiveVideo", "Video surface changed: ${width}x$height")
+                }
+
+                override fun surfaceDestroyed(holder: SurfaceHolder) {
+                    Log.d("PawchiveVideo", "Video surface destroyed")
+                }
+            })
         }
         val mediaController = MediaController(ctx).apply { setAnchorView(root) }
         video.setMediaController(mediaController)
@@ -542,9 +566,54 @@ class PageAdapter(
                     startControlUpdates(h, position)
                     h.mediaPlayer = player
                 }
+                if (sourceId == "pawchive_pw") {
+                    val tracks = try {
+                        player.trackInfo.toList()
+                    } catch (e: IllegalStateException) {
+                        Log.w("PawchiveVideo", "Could not inspect media tracks", e)
+                        emptyList()
+                    }
+                    tracks.forEachIndexed { index, track ->
+                        val format = track.format
+                        val mime = if (format?.containsKey(MediaFormat.KEY_MIME) == true) {
+                            format.getString(MediaFormat.KEY_MIME)
+                        } else null
+                        Log.d("PawchiveVideo", "Track $index type=${track.trackType} mime=${mime ?: "unknown"}")
+                    }
+                    if (tracks.isNotEmpty()) {
+                        try {
+                            Log.d(
+                                "PawchiveVideo",
+                                "Selected tracks: video=${player.getSelectedTrack(MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_VIDEO)} " +
+                                    "audio=${player.getSelectedTrack(MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO)}"
+                            )
+                        } catch (e: IllegalStateException) {
+                            Log.w("PawchiveVideo", "Could not inspect selected tracks", e)
+                        }
+                    }
+                    Log.d("PawchiveVideo", "Prepared video size=${player.videoWidth}x${player.videoHeight}")
+                    if (missingVideoTrack(tracks.map { it.trackType })) {
+                        Log.w("PawchiveVideo", "No video track reported by the platform player")
+                        h.video.pause()
+                        h.playPauseButton.text = "Play"
+                        h.playPauseButton.contentDescription = "Play video"
+                        h.error.text = "No video track was detected.\nTap to retry"
+                        h.error.visibility = View.VISIBLE
+                        h.error.setOnClickListener { load(h, position) }
+                    }
+                }
             }
             if (enhancedVideoControls) configureVideoControls(h)
-            h.video.setOnErrorListener { _, _, _ ->
+            if (sourceId == "pawchive_pw") {
+                h.video.setOnInfoListener { _, what, extra ->
+                    if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START ||
+                        what == MediaPlayer.MEDIA_INFO_VIDEO_TRACK_LAGGING
+                    ) Log.d("PawchiveVideo", "Video info=$what extra=$extra")
+                    false
+                }
+            }
+            h.video.setOnErrorListener { _, what, extra ->
+                if (sourceId == "pawchive_pw") Log.w("PawchiveVideo", "Playback error: what=$what extra=$extra")
                 if (h.bindingAdapterPosition == position) {
                     h.progress.visibility = View.GONE
                     h.error.text = "Video failed to load\nTap to retry"
@@ -552,6 +621,10 @@ class PageAdapter(
                     h.error.setOnClickListener { load(h, position) }
                 }
                 true
+            }
+            if (sourceId == "pawchive_pw") {
+                val uri = Uri.parse(url)
+                Log.d("PawchiveVideo", "Preparing media: host=${uri.host ?: "local"}")
             }
             h.video.setVideoURI(Uri.parse(url), headers)
             if (enhancedVideoControls) h.video.start()
@@ -769,6 +842,7 @@ class PageAdapter(
         holder.video.stopPlayback()
         holder.video.setOnPreparedListener(null)
         holder.video.setOnErrorListener(null)
+        holder.video.setOnInfoListener(null)
         holder.mediaController.hide()
         stopControlUpdates(holder)
         holder.video.visibility = View.GONE
