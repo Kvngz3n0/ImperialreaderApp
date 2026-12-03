@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [MangaEntity::class, ChapterEntity::class, HistoryEntity::class, CategoryEntity::class, ReadingSessionEntity::class],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -43,6 +43,17 @@ abstract class AppDatabase : RoomDatabase() {
                         "ON reading_sessions(mangaId)"
                 )
             }
+
+        }
+
+        internal val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE categories ADD COLUMN nameColor INTEGER")
+                db.execSQL("ALTER TABLE categories ADD COLUMN nameFont TEXT NOT NULL DEFAULT 'system'")
+                db.execSQL("ALTER TABLE categories ADD COLUMN nameWeight INTEGER NOT NULL DEFAULT 400")
+                db.execSQL("ALTER TABLE categories ADD COLUMN nameItalic INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE categories ADD COLUMN customFontUri TEXT")
+            }
         }
 
         private val MIGRATION_2_3 = object : Migration(2, 3) {
@@ -56,6 +67,7 @@ abstract class AppDatabase : RoomDatabase() {
                 .addMigrations(MIGRATION_2_3)
                 .addMigrations(MIGRATION_3_4)
                 .addMigrations(MIGRATION_4_5)
+                .addMigrations(MIGRATION_5_6)
                 .build()
     }
 }
