@@ -79,6 +79,10 @@ class AggregationFragment : Fragment() {
             layoutManager = grid
             adapter = this@AggregationFragment.adapter
             addOnScrollListener(object : RecyclerView.OnScrollListener() {
+                override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                    (parentFragment as? BrowseFragment)?.onFeedScrollStateChanged(newState)
+                }
+
                 override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
                     if (dy > 0 && grid.findLastVisibleItemPosition() >= grid.itemCount - 6) loadNext()
                 }

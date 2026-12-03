@@ -29,6 +29,7 @@ import com.imperialreader.data.update.LibraryRefreshNotification
 import com.imperialreader.ui.browse.GlobalSearchActivity
 import com.imperialreader.ui.common.CardItem
 import com.imperialreader.ui.common.CascadeAnimations
+import com.imperialreader.ui.common.CollapsibleCategoryBar
 import com.imperialreader.ui.common.LibraryActions
 import com.imperialreader.ui.common.LibraryTransitions
 import com.imperialreader.ui.common.transitionDirection
@@ -64,6 +65,7 @@ class LibraryFragment : Fragment(R.layout.fragment_library) {
     private lateinit var adapter: MangaCardAdapter
     private lateinit var recycler: RecyclerView
     private lateinit var tabs: TabLayout
+    private lateinit var categoryBar: CollapsibleCategoryBar
     private lateinit var sprite: StarSpriteView
     private lateinit var toolbar: MaterialToolbar
 
@@ -89,6 +91,7 @@ class LibraryFragment : Fragment(R.layout.fragment_library) {
         recycler = view.findViewById(R.id.recycler)
         CascadeAnimations.registerLibrary(recycler)
         tabs = view.findViewById(R.id.categoryTabs)
+        categoryBar = CollapsibleCategoryBar(view.findViewById(R.id.categoryBar), tabs)
         sprite = view.findViewById(R.id.updateSprite)
 
         adapter = MangaCardAdapter(
@@ -150,19 +153,24 @@ class LibraryFragment : Fragment(R.layout.fragment_library) {
                 return false
             }
         })
+        emptyView.setOnTouchListener { _, event -> categorySwipe.onTouchEvent(event) }
+        recycler.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                if (newState == RecyclerView.SCROLL_STATE_DRAGGING) categoryBar.collapse()
+            }
+        })
 
         tabs.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
             override fun onTabSelected(tab: TabLayout.Tab) {
-                if (!rebuildingTabs) setSelectedCategory(tab.tag as Long)
+                if (!rebuildingTabs) {
+                    setSelectedCategory(tab.tag as Long)
+                    categoryBar.collapse()
+                }
             }
 
             override fun onTabUnselected(tab: TabLayout.Tab) {}
             override fun onTabReselected(tab: TabLayout.Tab) {
-                if (rebuildingTabs) return
-                rebuildingTabs = true
-                tabs.selectTab(null)
-                rebuildingTabs = false
-                setSelectedCategory(-1L)
+                if (!rebuildingTabs) categoryBar.collapse()
             }
         })
 
@@ -309,8 +317,7 @@ class LibraryFragment : Fragment(R.layout.fragment_library) {
         categories = list
         rebuildingTabs = true
         tabs.removeAllTabs()
-        tabs.visibility = View.VISIBLE
-        val entries = listOf(0L to "Default") + list.map { it.id to it.name }
+        val entries = listOf(-1L to getString(R.string.all_categories), 0L to "Default") + list.map { it.id to it.name }
         if (selectedCategory.value >= 0 && entries.none { it.first == selectedCategory.value }) {
             setSelectedCategory(-1L)
         }
@@ -318,7 +325,7 @@ class LibraryFragment : Fragment(R.layout.fragment_library) {
             val tab = tabs.newTab().setText(name).setTag(id)
             tabs.addTab(tab, id == selectedCategory.value)
         }
-        if (selectedCategory.value == -1L) tabs.selectTab(null)
+        categoryBar.updateTitle(entries.first { it.first == selectedCategory.value }.second)
         rebuildingTabs = false
     }
 
@@ -332,6 +339,12 @@ class LibraryFragment : Fragment(R.layout.fragment_library) {
         }
         selectedCategory.value = categoryId
         requireContext().app.prefs.libraryCategory = categoryId
+        val title = when (categoryId) {
+            -1L -> getString(R.string.all_categories)
+            0L -> "Default"
+            else -> categories.firstOrNull { it.id == categoryId }?.name ?: return
+        }
+        categoryBar.updateTitle(title)
     }
 
     private fun moveCategory(offset: Int) {
@@ -342,9 +355,10 @@ class LibraryFragment : Fragment(R.layout.fragment_library) {
 
         val categoryId = filters[target]
         rebuildingTabs = true
-        if (categoryId == -1L) tabs.selectTab(null) else tabs.selectTab(tabs.getTabAt(target - 1))
+        tabs.selectTab(tabs.getTabAt(target))
         rebuildingTabs = false
         setSelectedCategory(categoryId)
+        categoryBar.collapse()
     }
 
     private fun categoryOptions(category: CategoryEntity) {

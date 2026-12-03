@@ -6,10 +6,17 @@
         android:id="@+id/toolbar"
         android:layout_width="match_parent" android:layout_height="?attr/actionBarSize"
         android:background="?android:attr/colorBackground" app:title="Browse"/>
-    <com.google.android.material.tabs.TabLayout
-        android:id="@+id/tabs"
+    <FrameLayout
+        android:id="@+id/categoryBar"
         android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:background="?android:attr/colorBackground"/>
+        android:minHeight="60dp">
+        <com.google.android.material.tabs.TabLayout
+            android:id="@+id/tabs"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:minHeight="60dp"
+            android:background="?android:attr/colorBackground" app:tabMode="scrollable"/>
+        <include layout="@layout/category_bar_title"/>
+    </FrameLayout>
     <androidx.viewpager2.widget.ViewPager2
         android:id="@+id/pager"
         android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"/>

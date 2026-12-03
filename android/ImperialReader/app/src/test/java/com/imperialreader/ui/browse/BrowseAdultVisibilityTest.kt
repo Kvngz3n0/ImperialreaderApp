@@ -2,6 +2,8 @@ package com.imperialreader.ui.browse
 
 import android.os.Looper
 import android.os.Bundle
+import android.view.View
+import android.widget.TextView
 import androidx.viewpager2.widget.ViewPager2
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.tabs.TabLayout
@@ -93,6 +95,39 @@ class BrowseAdultVisibilityTest {
         assertEquals(0, pager.currentItem)
         assertEquals(0, tabLayout.selectedTabPosition)
         assertFalse(requireNotNull(pager.adapter).let { it as androidx.viewpager2.adapter.FragmentStateAdapter }.containsItem(3))
+        controller.pause().stop().destroy()
+    }
+
+    @Test
+    fun collapsedBarFollowsPagerAndExpandedSelection() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val browse = openBrowse(controller.get())
+        val root = requireView(browse)
+        val title = root.findViewById<View>(R.id.categoryTitle)
+        val text = root.findViewById<TextView>(R.id.categoryTitleText)
+        val tabs = tabs(browse)
+        val pager = pager(browse)
+        assertEquals(View.VISIBLE, title.visibility)
+        assertEquals(View.INVISIBLE, tabs.visibility)
+        assertEquals("LATEST", text.text.toString())
+        pager.setCurrentItem(1, false)
+        assertEquals("NOVELS", text.text.toString())
+        assertEquals(View.INVISIBLE, tabs.visibility)
+        pager.setCurrentItem(2, false)
+        assertEquals("MEDIA", text.text.toString())
+        title.performClick()
+        assertEquals(View.VISIBLE, tabs.visibility)
+        assertEquals(View.INVISIBLE, title.visibility)
+        tabs.getTabAt(0)!!.select()
+        assertEquals(0, pager.currentItem)
+        assertEquals("LATEST", text.text.toString())
+        assertEquals(View.VISIBLE, title.visibility)
+        assertEquals(View.INVISIBLE, tabs.visibility)
+        adult(true)
+        pager.setCurrentItem(3, false)
+        assertEquals("ADULT", text.text.toString())
+        adult(false)
+        assertEquals("LATEST", text.text.toString())
         controller.pause().stop().destroy()
     }
 
