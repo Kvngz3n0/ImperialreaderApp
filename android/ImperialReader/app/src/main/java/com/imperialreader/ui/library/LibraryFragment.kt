@@ -37,7 +37,9 @@ import com.imperialreader.ui.common.MangaCardAdapter
 import com.imperialreader.ui.common.StarSpriteView
 import com.imperialreader.ui.details.MangaDetailsActivity
 import com.imperialreader.ui.details.MassMigrationActivity
+import com.imperialreader.ui.more.applyCategoryNameStyle
 import com.imperialreader.ui.more.categoryNameError
+import com.imperialreader.ui.more.hasCustomNameStyle
 import com.imperialreader.util.app
 import com.imperialreader.util.dp
 import com.imperialreader.util.toast
@@ -162,13 +164,14 @@ class LibraryFragment : Fragment(R.layout.fragment_library) {
 
         tabs.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
             override fun onTabSelected(tab: TabLayout.Tab) {
+                tab.customView?.alpha = 1f
                 if (!rebuildingTabs) {
                     setSelectedCategory(tab.tag as Long)
                     categoryBar.collapse()
                 }
             }
 
-            override fun onTabUnselected(tab: TabLayout.Tab) {}
+            override fun onTabUnselected(tab: TabLayout.Tab) { tab.customView?.alpha = 0.7f }
             override fun onTabReselected(tab: TabLayout.Tab) {
                 if (!rebuildingTabs) categoryBar.collapse()
             }
@@ -323,9 +326,23 @@ class LibraryFragment : Fragment(R.layout.fragment_library) {
         }
         for ((id, name) in entries) {
             val tab = tabs.newTab().setText(name).setTag(id)
+            val styled = list.firstOrNull { it.id == id }
+            if (styled != null && styled.hasCustomNameStyle()) {
+                tab.customView = TextView(requireContext()).apply {
+                    text = name
+                    textSize = 14f
+                    gravity = android.view.Gravity.CENTER
+                    isAllCaps = false
+                    applyCategoryNameStyle(styled)
+                    alpha = if (id == selectedCategory.value) 1f else 0.7f
+                }
+            }
             tabs.addTab(tab, id == selectedCategory.value)
         }
-        categoryBar.updateTitle(entries.first { it.first == selectedCategory.value }.second)
+        categoryBar.updateTitle(
+            entries.first { it.first == selectedCategory.value }.second,
+            list.firstOrNull { it.id == selectedCategory.value }
+        )
         rebuildingTabs = false
     }
 
@@ -344,7 +361,7 @@ class LibraryFragment : Fragment(R.layout.fragment_library) {
             0L -> "Default"
             else -> categories.firstOrNull { it.id == categoryId }?.name ?: return
         }
-        categoryBar.updateTitle(title)
+        categoryBar.updateTitle(title, categories.firstOrNull { it.id == categoryId })
     }
 
     private fun moveCategory(offset: Int) {

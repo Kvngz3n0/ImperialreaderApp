@@ -159,3 +159,7 @@ internal fun TextView.applyCategoryNameStyle(category: CategoryEntity) {
         Typeface.create(baseTypeface, style)
     }
 }
+
+internal fun CategoryEntity.hasCustomNameStyle() =
+    nameColor != null || nameFont != CategoryNameStyle.SYSTEM_FONT || nameWeight != 400 ||
+        nameItalic || customFontUri != null
