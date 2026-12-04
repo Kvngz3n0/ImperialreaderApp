@@ -37,6 +37,7 @@ import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import coil.load
@@ -265,6 +266,7 @@ class PageAdapter(
         var mediaPlayer: android.media.MediaPlayer? = null
         var exoPlayer: ExoPlayer? = null
         var pawchiveVideoTrackUnavailable = false
+        var firstFrameTimeout: Runnable? = null
         var resumeAfterPause = false
         var topBarVisibility = View.GONE
         var bottomBarVisibility = View.GONE
@@ -831,6 +833,8 @@ class PageAdapter(
     }
 
     private fun releasePawchivePlayer(holder: VH) {
+        holder.firstFrameTimeout?.let(holder.root::removeCallbacks)
+        holder.firstFrameTimeout = null
         holder.exoPlayer?.release()
         holder.exoPlayer = null
         holder.pawchiveVideoTrackUnavailable = false
@@ -871,12 +875,23 @@ class PageAdapter(
             context,
             OkHttpDataSource.Factory(context.app.network.client).setDefaultRequestProperties(headers)
         )
+        val renderersFactory = DefaultRenderersFactory(context)
+            .setEnableDecoderFallback(true)
         val player = ExoPlayer.Builder(context)
+            .setRenderersFactory(renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource))
             .build()
+        player.repeatMode = if (isStreamUrl(url)) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
         holder.exoPlayer = player
         holder.pawchivePlayerView?.player = player
+        var renderedFirstFrame = false
         player.addListener(object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                renderedFirstFrame = true
+                holder.firstFrameTimeout?.let(holder.root::removeCallbacks)
+                holder.firstFrameTimeout = null
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (holder.bindingAdapterPosition != position || position != activePage) return
                 when (playbackState) {
@@ -895,6 +910,21 @@ class PageAdapter(
                         }
                         updateControlPosition(holder)
                         startControlUpdates(holder, position)
+                        if (!renderedFirstFrame && holder.firstFrameTimeout == null) {
+                            val timeout = Runnable {
+                                holder.firstFrameTimeout = null
+                                if (holder.exoPlayer === player && !renderedFirstFrame && player.isPlaying &&
+                                    holder.bindingAdapterPosition == position && position == activePage
+                                ) {
+                                    player.pause()
+                                    holder.error.text =
+                                        "This device could not render the video track. Try another available video version."
+                                    holder.error.visibility = View.VISIBLE
+                                }
+                            }
+                            holder.firstFrameTimeout = timeout
+                            holder.root.postDelayed(timeout, PAWCHIVE_FIRST_FRAME_TIMEOUT_MS)
+                        }
                     }
                     Player.STATE_ENDED -> holder.playPauseButton.text = "Replay"
                 }
@@ -924,6 +954,10 @@ class PageAdapter(
         hasPlayableVideoTrack(player.currentTracks.groups.flatMap { group ->
             (0 until group.length).map { index -> group.type to group.isTrackSupported(index) }
         })
+
+    private companion object {
+        const val PAWCHIVE_FIRST_FRAME_TIMEOUT_MS = 15_000L
+    }
 
     private fun stopControlUpdates(holder: VH) {
         holder.controlUpdate?.let(holder.root::removeCallbacks)

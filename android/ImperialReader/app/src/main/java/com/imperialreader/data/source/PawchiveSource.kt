@@ -7,7 +7,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import java.io.IOException
+import java.net.URLEncoder
 import java.net.URI
+import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -17,6 +19,25 @@ internal fun pawchiveCreatorLabel(url: String): String? {
         parts[0].isBlank() || parts[2].isBlank()
     ) return null
     return "${parts[0].replaceFirstChar { it.uppercase() }} · ${parts[2]}"
+}
+
+internal fun pawchiveMediaUrl(serverValue: String?, pathValue: String, filename: String?): String {
+    val server = serverValue?.let { raw ->
+        runCatching { URI(raw) }.getOrNull()?.takeIf { uri ->
+            uri.scheme.equals("https", ignoreCase = true) &&
+                uri.userInfo == null &&
+                (uri.port == -1 || uri.port == 443) &&
+            uri.host?.lowercase(Locale.ROOT)?.let {
+                it == "pawchive.pw" || it.endsWith(".pawchive.pw")
+            } == true
+        }?.let { "https://${it.rawAuthority}" }
+    } ?: "https://file.pawchive.pw"
+    val path = pathValue.removePrefix("/data/").trimStart('/')
+    val name = filename?.takeIf { it.isNotBlank() && it != "null" }
+    val query = name?.let {
+        "?f=${URLEncoder.encode(it, StandardCharsets.UTF_8.name()).replace("+", "%20")}"
+    }.orEmpty()
+    return "$server/data/$path$query"
 }
 
 class PawchiveSource : HttpSource() {
@@ -29,7 +50,7 @@ class PawchiveSource : HttpSource() {
         val favorited: Long
     )
 
-    private data class MediaFile(val path: String)
+    private data class MediaFile(val path: String, val server: String?, val name: String?)
 
     override val id = ID
     override val name = "Pawchive"
@@ -245,11 +266,15 @@ class PawchiveSource : HttpSource() {
         val path = file?.optString("path")?.takeIf { it.isNotBlank() } ?: return null
         val normalized = path.removePrefix("/data/").trimStart('/')
         if (normalized.substringAfterLast('.', "").lowercase() !in MEDIA_EXTENSIONS) return null
-        return MediaFile(normalized)
+        return MediaFile(
+            path = normalized,
+            server = file.optString("server").takeUnless { it.isBlank() || it == "null" },
+            name = file.optString("name").takeUnless { it.isBlank() || it == "null" }
+        )
     }
 
     private fun mediaUrl(file: MediaFile): String =
-        "https://file.pawchive.pw/data/${file.path}"
+        pawchiveMediaUrl(file.server, file.path, file.name)
 
     private fun serviceLabel(service: String): String =
         service.replace('_', ' ').replace('-', ' ').replaceFirstChar { it.uppercase() }
