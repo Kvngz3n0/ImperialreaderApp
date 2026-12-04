@@ -265,6 +265,7 @@ class AnimePlayerActivity : AppCompatActivity() {
             controllerShowTimeoutMs = 3500
             setShowPreviousButton(false)
             setShowNextButton(false)
+            setShowSubtitleButton(true)
             setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
                 topBar.visibility = if (visibility == View.VISIBLE) View.VISIBLE else View.GONE
             })
@@ -608,25 +609,14 @@ class AnimePlayerActivity : AppCompatActivity() {
             settings.javaScriptCanOpenWindowsAutomatically = false
             settings.setSupportMultipleWindows(true)
             webViewClient = object : WebViewClient() {
-                override fun shouldInterceptRequest(
-                    view: WebView,
-                    request: WebResourceRequest
-                ): WebResourceResponse? =
-                    if (MediaWebProtection.blocks(request.url.toString())) {
-                        MediaWebProtection.blockedResponse()
-                    } else {
-                        null
-                    }
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                    if (MediaWebProtection.blocks(request.url.toString())) MediaWebProtection.blockedResponse() else null
 
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     val target = request.url.toString()
                     return MediaWebProtection.blockNavigation(target) ||
                         (sourceId == "animepahetv_to" &&
-                            MediaWebProtection.blockCrossHostNavigation(
-                                target,
-                                request.isForMainFrame,
-                                webNavigationHost
-                            ))
+                            MediaWebProtection.blockCrossHostNavigation(target, request.isForMainFrame, webNavigationHost))
                 }
 
                 override fun onPageFinished(view: WebView, url: String?) {
@@ -643,12 +633,7 @@ class AnimePlayerActivity : AppCompatActivity() {
                 }
             }
             webChromeClient = object : WebChromeClient() {
-                override fun onCreateWindow(
-                    view: WebView,
-                    isDialog: Boolean,
-                    isUserGesture: Boolean,
-                    resultMsg: android.os.Message
-                ): Boolean = false
+                override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message): Boolean = false
             }
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             webPlayer = this

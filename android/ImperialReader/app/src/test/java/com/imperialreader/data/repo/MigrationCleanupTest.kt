@@ -18,19 +18,26 @@ class MigrationCleanupTest {
     }
 
     @Test
-    fun ambiguousOrMissingProgressKeepsOriginal() {
+    fun mapsProgressWithoutRequiringIdenticalChapterLists() {
         val source = listOf(chapter(1, "Chapter 1", read = true))
         assertFalse(MigrationCleanup.progressTransferred(source, listOf(chapter(2, "Ch 1"), chapter(3, "Chapter 1"))))
-        assertFalse(MigrationCleanup.progressTransferred(source, listOf(chapter(2, "Chapter 2", read = true))))
-        assertFalse(MigrationCleanup.progressTransferred(listOf(chapter(1, "Chapter 1")), emptyList()))
-        assertFalse(MigrationCleanup.progressTransferred(emptyList(), listOf(chapter(2, "Chapter 1"))))
+        assertTrue(MigrationCleanup.progressTransferred(source, listOf(chapter(2, "Chapter 2", read = true))))
+        assertFalse(MigrationCleanup.progressTransferred(listOf(chapter(1, "Chapter 1", read = true)), emptyList()))
+        assertTrue(MigrationCleanup.progressTransferred(emptyList(), listOf(chapter(2, "Chapter 1"))))
     }
 
     @Test
     fun missingChaptersWithoutProgressDoNotPreventReplacement() {
         val source = listOf(chapter(1, "Chapter 1", read = true), chapter(2, "Chapter 2"))
-        val destination = listOf(chapter(3, "Chapter 1", read = true))
+        val destination = listOf(chapter(3, "Chapter 1", read = true, bookmark = true))
         assertTrue(MigrationCleanup.progressTransferred(source, destination))
-        assertFalse(MigrationCleanup.progressTransferred(source.map { it.copy(bookmark = true) }, destination))
+        assertTrue(MigrationCleanup.progressTransferred(source.map { it.copy(bookmark = true) }, destination))
+    }
+
+    @Test
+    fun missingProgressChapterMapsToClosestAvailableDestination() {
+        val source = listOf(chapter(1, "Chapter 20: Finale", read = true, bookmark = true, page = 5))
+        val destination = listOf(chapter(2, "Chapter 18: New title", read = true, bookmark = true, page = 6))
+        assertTrue(MigrationCleanup.progressTransferred(source, destination))
     }
 }

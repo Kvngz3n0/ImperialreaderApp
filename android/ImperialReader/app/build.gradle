@@ -12,12 +12,23 @@ android {
         applicationId "com.imperialreader"
         minSdk 26
         targetSdk 34
-        versionCode 36
-        versionName "V19"
+        versionCode 37
+        versionName "V18.1"
+    }
+
+    signingConfigs {
+        v18Release {
+            def keystorePath = System.getenv("ANDROID_V18_KEYSTORE_PATH")
+            if (keystorePath) storeFile file(keystorePath)
+            storePassword System.getenv("ANDROID_V18_KEYSTORE_PASSWORD")
+            keyAlias System.getenv("ANDROID_V18_KEY_ALIAS")
+            keyPassword System.getenv("ANDROID_V18_KEY_PASSWORD")
+        }
     }
 
     buildTypes {
         release {
+            signingConfig signingConfigs.v18Release
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }

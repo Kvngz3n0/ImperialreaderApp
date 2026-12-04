@@ -10,6 +10,7 @@ import com.imperialreader.data.book.BookSources
 import com.imperialreader.data.source.SChapter
 import com.imperialreader.data.source.CombinedSource
 import com.imperialreader.data.source.SManga
+import com.imperialreader.data.source.PawchiveSource
 import com.imperialreader.data.source.normalizeTitle
 import com.imperialreader.data.storage.LocalScanner
 import com.imperialreader.data.update.LibraryRefreshConcurrencyController
@@ -62,19 +63,26 @@ class MangaRepository(private val ctx: Context) {
             ?: throw IOException("Could not create or find ${s.title} in ${sourceId}")
     }
 
-    /**
-     * One library entry that merges the same title from several sources. Identity = normalised title,
-     * so later searches that find extra sources simply add them to the existing entry.
-     */
+    /** Merges source members into an existing combined entry when their identities are compatible. */
     suspend fun getOrCreateCombined(
         title: String, members: List<CombinedSource.Member>, coverUrl: String?
     ): MangaEntity = db.withTransaction {
         val dao = db.mangaDao()
         val incoming = members.distinctBy(MigrationEntryIdentity::memberKey)
         val keys = incoming.mapTo(HashSet(), MigrationEntryIdentity::memberKey)
+        val pawchiveKeys = incoming.filter { it.sourceId == PawchiveSource.ID }
+            .mapTo(HashSet(), MigrationEntryIdentity::memberKey)
+        val titleKey = normalizeTitle(title)
+        fun matches(row: MangaEntity): Boolean {
+            val existingMembers = CombinedSource.decode(row.url)
+            if (existingMembers.any { MigrationEntryIdentity.memberKey(it) in keys }) return true
+            val existingPawchiveKeys = existingMembers.filter { it.sourceId == PawchiveSource.ID }
+                .mapTo(HashSet(), MigrationEntryIdentity::memberKey)
+            return titleKey.isNotBlank() && normalizeTitle(row.title) == titleKey &&
+                pawchiveKeys.isEmpty() && existingPawchiveKeys.isEmpty()
+        }
         val existing = dao.getCombined().firstOrNull { row ->
-            normalizeTitle(row.title) == normalizeTitle(title) ||
-                CombinedSource.decode(row.url).any { MigrationEntryIdentity.memberKey(it) in keys }
+            matches(row)
         }
         if (existing != null) {
             val union = (CombinedSource.decode(existing.url) + incoming)
@@ -86,16 +94,31 @@ class MangaRepository(private val ctx: Context) {
         val encoded = CombinedSource.encode(incoming)
         val id = dao.insert(MangaEntity(source = CombinedSource.ID, url = encoded, title = title, coverUrl = coverUrl))
         if (id > 0) return@withTransaction dao.getById(id)!!
-        dao.getCombined().firstOrNull { row ->
-            CombinedSource.decode(row.url).any { MigrationEntryIdentity.memberKey(it) in keys }
-        } ?: throw IOException("Could not create or find combined entry '$title'")
+        dao.getCombined().firstOrNull(::matches)
+            ?: throw IOException("Could not create or find combined entry '$title'")
     }
 
     /** Library entries with the same title coming from a different source/row. */
     suspend fun findDuplicates(manga: MangaEntity): List<MangaEntity> {
         val key = normalizeTitle(manga.title)
         if (key.isBlank()) return emptyList()
-        return db.mangaDao().getFavoritesList().filter { it.id != manga.id && normalizeTitle(it.title) == key }
+        val pawchiveKeys = pawchiveMemberKeys(manga)
+        return db.mangaDao().getFavoritesList().filter {
+            val otherKeys = pawchiveMemberKeys(it)
+            it.id != manga.id && normalizeTitle(it.title) == key &&
+                if (pawchiveKeys.isNotEmpty() || otherKeys.isNotEmpty()) {
+                    pawchiveKeys.any(otherKeys::contains)
+                } else true
+        }
+    }
+
+    private fun pawchiveMemberKeys(manga: MangaEntity): Set<String> {
+        val members = when (manga.source) {
+            PawchiveSource.ID -> listOf(CombinedSource.Member(manga.source, manga.url))
+            CombinedSource.ID -> CombinedSource.decode(manga.url).filter { it.sourceId == PawchiveSource.ID }
+            else -> emptyList()
+        }
+        return members.mapTo(HashSet(), MigrationEntryIdentity::memberKey)
     }
 
     suspend fun toggleFavorite(manga: MangaEntity): Boolean {

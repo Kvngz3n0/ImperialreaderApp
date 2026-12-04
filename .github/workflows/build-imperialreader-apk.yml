@@ -1,29 +1,26 @@
-name: Build Imperial Reader APK
+name: Build Imperial Reader V18 APK
 
 on:
-  push:
-    branches: [main, master]
-    paths:
-      - "android/ImperialReader/**"
-      - ".github/workflows/build-imperialreader-apk.yml"
-  pull_request:
-    paths:
-      - "android/ImperialReader/**"
-      - ".github/workflows/build-imperialreader-apk.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  build-debug-apk:
+  build-release-apk:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: android/ImperialReader
+
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+
+      - name: Verify this is V18 source
+        working-directory: android/ImperialReader
+        run: |
+          set -euo pipefail
+          grep -Eq 'versionCode[[:space:]]+37' app/build.gradle
+          grep -Eq 'versionName[[:space:]]+"V18\.1"' app/build.gradle
+          echo "V18 source verified."
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
@@ -33,22 +30,78 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
-
-      - name: Install Android platform and build tools
-        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+        with:
+          accept-android-sdk-licenses: true
+          packages: "platforms;android-34 build-tools;34.0.0"
 
       - name: Set up Gradle 8.2
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.2"
 
-      - name: Build debug APK
-        run: gradle assembleDebug --stacktrace
+      - name: Restore and verify V18 signing key
+        env:
+          ANDROID_V18_KEYSTORE_BASE64: ${{ secrets.ANDROID_V18_KEYSTORE_BASE64 }}
+          ANDROID_V18_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_V18_KEYSTORE_PASSWORD }}
+          ANDROID_V18_KEY_PASSWORD: ${{ secrets.ANDROID_V18_KEY_PASSWORD }}
+          ANDROID_V18_KEY_ALIAS: ${{ secrets.ANDROID_V18_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
 
-      - name: Upload APK
+          test -n "$ANDROID_V18_KEYSTORE_BASE64"
+          test -n "$ANDROID_V18_KEYSTORE_PASSWORD"
+          test -n "$ANDROID_V18_KEY_PASSWORD"
+          test -n "$ANDROID_V18_KEY_ALIAS"
+
+          umask 077
+          keystore="$(mktemp "$RUNNER_TEMP/imperial-v18-keystore.XXXXXX")"
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$ANDROID_V18_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+
+          ACTUAL=$(keytool -list -v \
+            -keystore "$keystore" \
+            -storepass:env ANDROID_V18_KEYSTORE_PASSWORD \
+            -alias "$ANDROID_V18_KEY_ALIAS" |
+            awk '/SHA256:/{print $2; exit}' | tr -d ':')
+
+          EXPECTED="BC0C30BB94D6B37212581FECB403DD07A24FE4081207E602C7A3C1D9ACC0F54E"
+
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "ERROR: V18 signing certificate mismatch."
+            exit 1
+          fi
+
+          printf 'ANDROID_V18_KEYSTORE_PATH=%s\n' "$keystore" >> "$GITHUB_ENV"
+          trap - EXIT
+          echo "V18 signing certificate verified."
+
+      - name: Build V18 release APK
+        env:
+          ANDROID_V18_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_V18_KEYSTORE_PASSWORD }}
+          ANDROID_V18_KEY_PASSWORD: ${{ secrets.ANDROID_V18_KEY_PASSWORD }}
+          ANDROID_V18_KEY_ALIAS: ${{ secrets.ANDROID_V18_KEY_ALIAS }}
+        working-directory: android/ImperialReader
+        run: gradle assembleRelease --no-daemon
+
+      - name: Verify built APK signing identity
+        run: |
+          set -euo pipefail
+          verification="$("$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs android/ImperialReader/app/build/outputs/apk/release/app-release.apk)"
+          printf '%s\n' "$verification" | grep -Fx 'Number of signers: 1' > /dev/null || { echo "ERROR: APK must have exactly one signer." >&2; exit 1; }
+          printf '%s\n' "$verification" | grep -Fx 'Signer #1 certificate SHA-256 digest: bc0c30bb94d6b37212581fecb403dd07a24fe4081207e602c7a3c1d9acc0f54e' > /dev/null || { echo "ERROR: APK signing certificate mismatch." >&2; exit 1; }
+          echo "Built APK signing certificate verified."
+
+      - name: Remove temporary V18 keystore
+        if: always()
+        run: |
+          if [ -n "${ANDROID_V18_KEYSTORE_PATH:-}" ]; then
+            rm -f -- "$ANDROID_V18_KEYSTORE_PATH"
+          fi
+
+      - name: Upload V18 APK
         uses: actions/upload-artifact@v4
         with:
-          name: ImperialReader-debug-apk
-          path: android/ImperialReader/app/build/outputs/apk/debug/*.apk
+          name: ImperialReader-V18-signed-APK
+          path: android/ImperialReader/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 14

@@ -103,7 +103,18 @@ class BackupManager(private val ctx: Context) {
         val root = JSONObject().put("version", 1).put("exported", System.currentTimeMillis())
 
         root.put("categories", JSONArray().also { arr ->
-            categories.forEach { arr.put(JSONObject().put("id", it.id).put("name", it.name).put("order", it.sortOrder)) }
+            categories.forEach {
+                arr.put(
+                    JSONObject()
+                        .put("id", it.id)
+                        .put("name", it.name)
+                        .put("order", it.sortOrder)
+                        .put("nameColor", it.nameColor ?: JSONObject.NULL)
+                        .put("nameFont", it.nameFont)
+                        .put("nameWeight", it.nameWeight)
+                        .put("nameItalic", it.nameItalic)
+                )
+            }
         })
 
         val mangaArr = JSONArray()
@@ -190,11 +201,31 @@ class BackupManager(private val ctx: Context) {
             .associateBy { normalizeCategoryName(it.name) }
             .toMutableMap()
         for (i in 0 until categories.length()) {
-            val name = categories.getJSONObject(i).getString("name")
+            val savedCategory = categories.getJSONObject(i)
+            val name = savedCategory.getString("name")
             val key = normalizeCategoryName(name)
-            if (key !in categoryByName) {
-                val id = catDao.insert(CategoryEntity(name = name, sortOrder = categories.getJSONObject(i).optInt("order")))
-                categoryByName[key] = CategoryEntity(id = id, name = name)
+            var category = categoryByName[key]
+            if (category == null) {
+                val id = catDao.insert(CategoryEntity(name = name, sortOrder = savedCategory.optInt("order")))
+                category = CategoryEntity(id = id, name = name)
+                categoryByName[key] = category
+            }
+            if (savedCategory.has("nameFont") || savedCategory.has("nameColor") ||
+                savedCategory.has("nameWeight") || savedCategory.has("nameItalic")
+            ) {
+                category = category.copy(
+                    nameColor = if (savedCategory.isNull("nameColor")) null else savedCategory.optInt("nameColor"),
+                    nameFont = savedCategory.optString("nameFont", "system").takeIf { value ->
+                        value in setOf("system", "sans", "serif", "mono", "rounded", "modern", "elegant", "display")
+                    } ?: "system",
+                    nameWeight = savedCategory.optInt("nameWeight", 400).coerceIn(400, 700).let {
+                        if (it in setOf(400, 500, 700)) it else 400
+                    },
+                    nameItalic = savedCategory.optBoolean("nameItalic", false),
+                    customFontUri = null
+                )
+                catDao.update(category)
+                categoryByName[key] = category
             }
             report("Restoring categories")
         }

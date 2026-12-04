@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="category_name_input" type="id" />
+    <item name="category_style_preview" type="id" />
+    <item name="category_style_hex" type="id" />
+    <item name="category_style_fonts" type="id" />
+    <item name="category_style_weights" type="id" />
+    <item name="category_style_italic" type="id" />
+    <item name="category_style_import_font" type="id" />
+    <item name="category_style_blue_swatch" type="id" />
+    <item name="category_style_custom_color" type="id" />
+    <item name="category_color_picker_preview" type="id" />
+    <item name="category_color_picker_red" type="id" />
+    <item name="category_color_picker_green" type="id" />
+    <item name="category_color_picker_blue" type="id" />
+</resources>

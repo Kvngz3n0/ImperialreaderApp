@@ -35,7 +35,12 @@ data class MangaEntity(
 data class CategoryEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
-    val sortOrder: Int = 0
+    val sortOrder: Int = 0,
+    val nameColor: Int? = null,
+    val nameFont: String = "system",
+    val nameWeight: Int = 400,
+    val nameItalic: Boolean = false,
+    val customFontUri: String? = null
 )
 
 @Entity(

@@ -88,11 +88,28 @@ class MigrationChapterLoaderTest {
             } catch (e: IOException) {
                 failed = true
             }
+
             assertTrue(failed)
             source.fail = false
             assertEquals(1, loader.load(source, SManga("a", "A")).size)
             assertEquals(2, source.requests.get())
             assertEquals(1, source.chapterRequests.get())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun invalidatingIncompleteMatchReloadsDestination() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val source = FakeSource("one")
+            val loader = MigrationChapterLoader(scope)
+            val manga = SManga("a", "A")
+            loader.load(source, manga)
+            loader.invalidate(source, manga)
+            loader.load(source, manga)
+            assertEquals(2, source.chapterRequests.get())
         } finally {
             scope.cancel()
         }

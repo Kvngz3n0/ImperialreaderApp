@@ -126,16 +126,27 @@ internal class MigrationCleanup(
                 throw IOException("Destination is not fully saved in the library")
             }
             val targets = chapterDao.getAll(destination.id)
-            if (targets.isEmpty() || !progressTransferred(originals, targets)) {
-                throw IncompleteMigrationException("Some chapters or progress could not be transferred; original kept for review")
+            if (!progressTransferred(originals, targets)) {
+                throw IncompleteMigrationException(
+                    "Destination chapters are unavailable or progress could not be verified; original kept for review"
+                )
             }
-            val comparison = MigrationChapterMatcher.compare(
-                originals.map(MigrationChapterMatcher::from), targets.map(MigrationChapterMatcher::from)
-            )
-            val historyTargets = comparison.pairs.associate { (old, new) -> originals[old].id to targets[new].id }
+            val sourceHistory = app.db.historyDao().forManga(source.id)
+            val historyChapterIds = sourceHistory.mapTo(HashSet()) { it.chapterId }
+            val requiredIndexes = originals.indices.filter { index ->
+                val chapter = originals[index]
+                chapter.read || chapter.bookmark || chapter.lastPageRead > 0 ||
+                    chapter.id in historyChapterIds
+            }
+            val historyMapping = MigrationChapterMatcher.mapProgress(
+                originals.map(MigrationChapterMatcher::from),
+                targets.map(MigrationChapterMatcher::from),
+                requiredIndexes
+            ).mapKeys { (sourceIndex, _) -> originals[sourceIndex].id }
+                .mapValues { (_, targetIndex) -> targets[targetIndex].id }
             val targetHistory = app.db.historyDao().forManga(destination.id).associateBy { it.chapterId }
-            for (history in app.db.historyDao().forManga(source.id)) {
-                val targetId = historyTargets[history.chapterId]
+            for (history in sourceHistory) {
+                val targetId = historyMapping[history.chapterId]
                 if (targetId == null || (targetHistory[targetId]?.lastRead ?: Long.MIN_VALUE) < history.lastRead) {
                     throw IncompleteMigrationException("Some reading history could not be transferred; original kept for review")
                 }
@@ -205,12 +216,16 @@ internal class MigrationCleanup(
 
     companion object {
         internal fun progressTransferred(originals: List<ChapterEntity>, targets: List<ChapterEntity>): Boolean {
-            val comparison = MigrationChapterMatcher.compare(
+            if (targets.isEmpty() && originals.any { it.read || it.bookmark || it.lastPageRead > 0 }) return false
+            val required = originals.indices.filter { index ->
+                val chapter = originals[index]
+                chapter.read || chapter.bookmark || chapter.lastPageRead > 0
+            }
+            val matches = MigrationChapterMatcher.mapProgress(
                 originals.map(MigrationChapterMatcher::from),
-                targets.map(MigrationChapterMatcher::from)
+                targets.map(MigrationChapterMatcher::from),
+                required
             )
-            if (originals.isEmpty() || targets.isEmpty()) return false
-            val matches = comparison.pairs.associate { it.first to it.second }
             return originals.withIndex().all { (index, old) ->
                 if (!old.read && !old.bookmark && old.lastPageRead <= 0) return@all true
                 val target = matches[index]?.let(targets::get) ?: return@all false

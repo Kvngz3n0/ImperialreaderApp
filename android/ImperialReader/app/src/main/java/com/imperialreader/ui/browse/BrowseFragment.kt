@@ -9,6 +9,7 @@ import android.text.style.StyleSpan
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
+import androidx.recyclerview.widget.RecyclerView
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import androidx.activity.OnBackPressedCallback
@@ -22,6 +23,7 @@ import com.google.android.material.tabs.TabLayoutMediator
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.imperialreader.R
 import com.imperialreader.data.AppPrefs
+import com.imperialreader.ui.common.CollapsibleCategoryBar
 import com.imperialreader.util.app
 
 class BrowseFragment : Fragment(R.layout.fragment_browse) {
@@ -30,6 +32,7 @@ class BrowseFragment : Fragment(R.layout.fragment_browse) {
     internal var searchQuery: String? = null
         private set
     private lateinit var directoryBack: OnBackPressedCallback
+    private var categoryBar: CollapsibleCategoryBar? = null
     private val adultPreferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == AppPrefs.SHOW_NSFW_EXT) {
             view?.post {
@@ -58,6 +61,8 @@ class BrowseFragment : Fragment(R.layout.fragment_browse) {
         val toolbar = view.findViewById<MaterialToolbar>(R.id.toolbar)
         val tabs = view.findViewById<TabLayout>(R.id.tabs)
         val pager = view.findViewById<ViewPager2>(R.id.pager)
+        val bar = view.findViewById<View>(R.id.categoryBar)
+        categoryBar = CollapsibleCategoryBar(view.findViewById(R.id.categoryBar), tabs)
         directoryId = savedInstanceState?.getInt("directory_id") ?: View.generateViewId()
         directoryOpen = savedInstanceState?.getBoolean("directory_open") == true
         val directory = FrameLayout(requireContext()).apply {
@@ -67,7 +72,7 @@ class BrowseFragment : Fragment(R.layout.fragment_browse) {
         (view as LinearLayout).addView(directory, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
         ))
-        tabs.visibility = if (directoryOpen) View.GONE else View.VISIBLE
+        bar.visibility = if (directoryOpen) View.GONE else View.VISIBLE
         pager.visibility = if (directoryOpen) View.GONE else View.VISIBLE
         directoryBack = object : OnBackPressedCallback(directoryOpen) {
             override fun handleOnBackPressed() {
@@ -88,6 +93,15 @@ class BrowseFragment : Fragment(R.layout.fragment_browse) {
                 setSpan(StyleSpan(Typeface.BOLD), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
         }.attach()
+        tabs.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
+            override fun onTabSelected(tab: TabLayout.Tab) {
+                categoryBar?.updateTitle(tab.text ?: "")
+                categoryBar?.collapse()
+            }
+            override fun onTabUnselected(tab: TabLayout.Tab) = Unit
+            override fun onTabReselected(tab: TabLayout.Tab) { categoryBar?.collapse() }
+        })
+        categoryBar?.updateTitle(tabs.getTabAt(pager.currentItem)?.text ?: "")
         requireContext().app.prefs.sp.registerOnSharedPreferenceChangeListener(adultPreferenceListener)
 
         toolbar.inflateMenu(R.menu.browse_menu)
@@ -109,7 +123,7 @@ class BrowseFragment : Fragment(R.layout.fragment_browse) {
                             .commit()
                         directoryOpen = true
                         directoryBack.isEnabled = true
-                        tabs.visibility = View.GONE
+                        bar.visibility = View.GONE
                         pager.visibility = View.GONE
                         directory.visibility = View.VISIBLE
                         toolbar.title = "Sources"
@@ -152,6 +166,7 @@ class BrowseFragment : Fragment(R.layout.fragment_browse) {
 
     override fun onDestroyView() {
         requireContext().app.prefs.sp.unregisterOnSharedPreferenceChangeListener(adultPreferenceListener)
+        categoryBar = null
         super.onDestroyView()
     }
 
@@ -177,10 +192,14 @@ class BrowseFragment : Fragment(R.layout.fragment_browse) {
             childFragmentManager.beginTransaction().remove(it).commit()
         }
         view?.findViewById<View>(directoryId)?.visibility = View.GONE
-        view?.findViewById<View>(R.id.tabs)?.visibility = View.VISIBLE
+        view?.findViewById<View>(R.id.categoryBar)?.visibility = View.VISIBLE
         view?.findViewById<View>(R.id.pager)?.visibility = View.VISIBLE
         view?.findViewById<MaterialToolbar>(R.id.toolbar)?.title = "Browse"
         childFragmentManager.fragments.filterIsInstance<AggregationFragment>().forEach { it.refreshIfChanged() }
+    }
+
+    internal fun onFeedScrollStateChanged(state: Int) {
+        if (state == RecyclerView.SCROLL_STATE_DRAGGING) categoryBar?.collapse()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

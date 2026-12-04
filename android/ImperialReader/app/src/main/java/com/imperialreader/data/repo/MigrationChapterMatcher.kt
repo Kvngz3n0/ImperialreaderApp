@@ -15,12 +15,14 @@ internal object MigrationChapterMatcher {
     private val marks = Regex("""\p{Mn}+""")
     private val punctuation = Regex("""[^\p{L}\p{N}]+""")
     private val season = Regex("""\b(?:season|saison|s)\s*0*(\d+)\b""")
-    private val numbered = Regex("""\b(?:chapter|ch|episode|ep)\s*0*(\d+(?:\.\d+)?)\b""")
-    private val plainNumbered = Regex("""^\s*(?:chapter|ch|episode|ep)\s*0*(\d+(?:\.\d+)?)\s*$""")
+    private val numbered = Regex("""\b(?:chapter|ch|episode|ep)\s*[.#]?\s*0*(\d+(?:\.\d+)?)\b""")
+    private val plainNumbered = Regex("""^\s*(?:chapter|ch|episode|ep)\s*[.#]?\s*0*(\d+(?:\.\d+)?)\s*$""")
     private val wholeNumber = Regex("""^\s*0*(\d+(?:\.\d+)?)\s*$""")
+    private val volume = Regex("""\b(?:volume|vol)\s*[.#]?\s*0*(\d+)\b""")
     private val special = Regex("""\b(?:special|extra|bonus|side|omake|prologue|epilogue|interlude|one[\s-]*shot)\b""")
     private val part = Regex("""\b(?:part|pt)\s*(\d+|[a-z])\b""")
     private val spaces = Regex("""\s+""")
+    private val titleNumber = Regex("""\b(?:(?:chapter|ch|episode|ep)\s*[.#]?\s*0*\d+(?:\.\d+)?|(?:volume|vol)\s*[.#]?\s*0*\d+)\b""")
     private val normalizedCache = object : LinkedHashMap<Chapter, String?>(16_384, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Chapter, String?>?): Boolean =
             size > MAX_CACHED_CHAPTERS
@@ -38,9 +40,10 @@ internal object MigrationChapterMatcher {
         if (plain != null) {
             val integer = plain.substringBefore('.').trimStart('0').ifEmpty { "0" }
             val fraction = plain.substringAfter('.', "").trimEnd('0')
-            return "number:none:$integer" + if (fraction.isEmpty()) "" else ".$fraction"
+            return "number:none:none:$integer" + if (fraction.isEmpty()) "" else ".$fraction"
         }
         val seasonNumber = season.find(text)?.groupValues?.get(1)?.toIntOrNull()
+        val volumeNumber = volume.find(text)?.groupValues?.get(1)?.toIntOrNull()
         val partNumber = part.find(text)?.groupValues?.get(1)
         fun titleKey(): String? {
             val normalized = marks.replace(Normalizer.normalize(text, Normalizer.Form.NFD), "")
@@ -55,7 +58,7 @@ internal object MigrationChapterMatcher {
         }?.toString()
         if (number == null) return titleKey()
         val canonical = number.toBigDecimalOrNull()?.stripTrailingZeros()?.toPlainString() ?: return null
-        return "number:${seasonNumber ?: "none"}:$canonical"
+        return "number:${seasonNumber ?: "none"}:${volumeNumber ?: "none"}:$canonical"
     }
 
     fun compare(left: List<Chapter>, right: List<Chapter>): Comparison {
@@ -87,6 +90,77 @@ internal object MigrationChapterMatcher {
         }
         return Comparison(pairs, left.indices.filter { !leftMatched[it] }, right.indices.filter { !rightMatched[it] })
     }
+
+    /**
+     * Maps only source chapters whose state must be transferred. Exact normalized matches win;
+     * remaining chapters use title, then nearest chapter number, then relative list position.
+     * Destination chapters may be reused when providers expose fewer chapters than the source.
+     */
+    fun mapProgress(
+        source: List<Chapter>,
+        destination: List<Chapter>,
+        sourceIndexes: Collection<Int>
+    ): Map<Int, Int> {
+        if (source.isEmpty() || destination.isEmpty() || sourceIndexes.isEmpty()) return emptyMap()
+        val exact = compare(source, destination).pairs.toMap().toMutableMap()
+        val usedDestinations = exact.values.toMutableSet()
+
+        for (sourceIndex in sourceIndexes.distinct().sorted()) {
+            if (sourceIndex !in source.indices || exact.containsKey(sourceIndex)) continue
+            val sourceChapter = source[sourceIndex]
+            val sourceTitle = title(sourceChapter)
+            val sourceNumber = number(sourceChapter)
+            val chosen = destination.indices.minWithOrNull(
+                compareBy<Int>(
+                    { destinationIndex ->
+                        val sourceVolume = volumeNumber(sourceChapter)
+                        val destinationVolume = volumeNumber(destination[destinationIndex])
+                        if (sourceVolume != null && destinationVolume != null && sourceVolume != destinationVolume) 1 else 0
+                    },
+                    { destinationIndex ->
+                        if (sourceTitle != null && sourceTitle == title(destination[destinationIndex])) 0 else 1
+                    },
+                    { destinationIndex ->
+                        val destinationNumber = number(destination[destinationIndex])
+                        if (sourceNumber != null && destinationNumber != null) {
+                            kotlin.math.abs(sourceNumber - destinationNumber)
+                        } else {
+                            Double.POSITIVE_INFINITY
+                        }
+                    },
+                    { destinationIndex ->
+                        kotlin.math.abs(
+                            sourceIndex.toDouble() / source.lastIndex.coerceAtLeast(1) -
+                                destinationIndex.toDouble() / destination.lastIndex.coerceAtLeast(1)
+                        )
+                    },
+                    { if (it in usedDestinations) 1 else 0 },
+                    { it }
+                )
+            ) ?: continue
+            exact[sourceIndex] = chosen
+            usedDestinations += chosen
+        }
+        val requestedIndexes = sourceIndexes.toSet()
+        return exact.filterKeys { it in requestedIndexes }
+    }
+
+    private fun title(chapter: Chapter): String? {
+        val text = marks.replace(Normalizer.normalize(chapter.name.lowercase(Locale.ROOT), Normalizer.Form.NFD), "")
+        val withoutNumber = titleNumber.replace(text, " ")
+        val normalized = spaces.replace(punctuation.replace(withoutNumber, " ").trim(), " ")
+        return normalized.takeIf(String::isNotBlank)
+    }
+
+    private fun number(chapter: Chapter): Double? {
+        val parsed = numbered.find(chapter.name.lowercase(Locale.ROOT))?.groupValues?.get(1)
+            ?: wholeNumber.matchEntire(chapter.name)?.groupValues?.get(1)
+        return (parsed?.toDoubleOrNull() ?: chapter.number.takeIf { it.isFinite() && it >= 0f }?.toDouble())
+            ?.takeIf(Double::isFinite)
+    }
+
+    private fun volumeNumber(chapter: Chapter): Int? =
+        volume.find(chapter.name.lowercase(Locale.ROOT))?.groupValues?.get(1)?.toIntOrNull()
 
     private const val MAX_CACHED_CHAPTERS = 20_000
 }

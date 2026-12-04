@@ -6,11 +6,18 @@
         android:id="@+id/toolbar"
         android:layout_width="match_parent" android:layout_height="?attr/actionBarSize"
         android:background="?android:attr/colorBackground" app:title="Library"/>
-    <com.google.android.material.tabs.TabLayout
-        android:id="@+id/categoryTabs"
+    <FrameLayout
+        android:id="@+id/categoryBar"
         android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:background="?android:attr/colorBackground" android:visibility="gone"
-        app:tabMode="scrollable"/>
+        android:minHeight="60dp">
+        <com.google.android.material.tabs.TabLayout
+            android:id="@+id/categoryTabs"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:minHeight="60dp"
+            android:background="?android:attr/colorBackground"
+            app:tabMode="scrollable"/>
+        <include layout="@layout/category_bar_title"/>
+    </FrameLayout>
     <FrameLayout android:layout_width="match_parent" android:layout_height="match_parent">
         <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
             android:id="@+id/swipe"

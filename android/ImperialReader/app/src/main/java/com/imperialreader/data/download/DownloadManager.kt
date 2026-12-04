@@ -486,29 +486,34 @@ class DownloadManager(private val ctx: Context) {
         }
         val nameOffset = if (source.isAnime && task.dub == true) 1 else 0
 
-        if (source.isAnime && pages.size == 1 && HlsDownloader.isHlsUrl(pages[0])) {
-            downloadHlsEpisode(task, loaded.headers, pages[0], dir, prefix)
-            downloadResolvedSubtitles(task, loaded.subtitles, loaded.headers, dir, prefix)
-            app.db.chapterDao().setDownloaded(task.chapter.id, true)
-            return
-        }
+        try {
+            if (source.isAnime && pages.size == 1 && HlsDownloader.isHlsUrl(pages[0])) {
+                downloadHlsEpisode(task, loaded.headers, pages[0], dir, prefix)
+                downloadResolvedSubtitles(task, loaded.subtitles, loaded.headers, dir, prefix)
+                app.db.chapterDao().setDownloaded(task.chapter.id, true)
+                return
+            }
 
-        val done = AtomicInteger(0)
-        val sem = Semaphore(3)
-        coroutineScope {
-            pages.mapIndexed { index, url ->
-                async {
-                    awaitIfResumed(task.chapter.id)
-                    sem.withPermit {
+            val done = AtomicInteger(0)
+            val sem = Semaphore(3)
+            coroutineScope {
+                pages.mapIndexed { index, url ->
+                    async {
                         awaitIfResumed(task.chapter.id)
-                        downloadPage(task.chapter.id, loaded.headers, url, index + nameOffset, dir)
-                        setProgress(task.chapter.id, done.incrementAndGet() * 100 / pages.size)
+                        sem.withPermit {
+                            awaitIfResumed(task.chapter.id)
+                            downloadPage(task.chapter.id, loaded.headers, url, index + nameOffset, dir)
+                            setProgress(task.chapter.id, done.incrementAndGet() * 100 / pages.size)
+                        }
                     }
-                }
-            }.awaitAll()
+                }.awaitAll()
+            }
+            if (source.isAnime) downloadResolvedSubtitles(task, loaded.subtitles, loaded.headers, dir, prefix)
+            app.db.chapterDao().setDownloaded(task.chapter.id, true)
+        } catch (e: Exception) {
+            if (source.isAnime) cleanupPartial(task)
+            throw e
         }
-        if (source.isAnime) downloadResolvedSubtitles(task, loaded.subtitles, loaded.headers, dir, prefix)
-        app.db.chapterDao().setDownloaded(task.chapter.id, true)
     }
 
     private suspend fun downloadResolvedSubtitles(

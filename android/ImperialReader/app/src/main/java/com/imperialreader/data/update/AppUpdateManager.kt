@@ -9,10 +9,19 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
+
+internal fun findV18ApkAsset(assets: JSONArray?, apkName: String): JSONObject? {
+    if (assets == null) return null
+    return (0 until assets.length())
+        .map { assets.getJSONObject(it) }
+        .filter { it.optString("name") == apkName }
+        .maxByOrNull { it.optString("created_at") }
+}
 
 class AppUpdateManager(context: Context) {
 
@@ -76,14 +85,8 @@ class AppUpdateManager(context: Context) {
             }
             JSONObject(response.body?.string() ?: throw IOException("GitHub returned an empty release response"))
         } ?: return fallbackApkAsset()
-        return release.optJSONArray("assets")
-            ?.let { assets ->
-                (0 until assets.length())
-                    .map { assets.getJSONObject(it) }
-                    .filter { it.optString("name").endsWith(".apk", ignoreCase = true) }
-                    .maxByOrNull { it.optString("created_at") }
-            }
-            ?: throw IOException("No APK is available in the V9 release")
+        return findV18ApkAsset(release.optJSONArray("assets"), FALLBACK_APK_NAME)
+            ?: throw IOException("No V18 APK is available in the V9 release")
     }
 
     private fun fallbackApkAsset(): JSONObject {
@@ -191,8 +194,8 @@ class AppUpdateManager(context: Context) {
         const val RELEASE_API_URL =
             "https://api.github.com/repos/Kvngz3n0/ImperialreaderApp/releases/tags/V9"
         const val FALLBACK_APK_URL =
-            "https://github.com/Kvngz3n0/ImperialreaderApp/releases/download/V9/ImperialReader-V19-latest.apk"
-        const val FALLBACK_APK_NAME = "ImperialReader-V19-latest.apk"
+            "https://github.com/Kvngz3n0/ImperialreaderApp/releases/download/V9/ImperialReader-V18-latest.apk"
+        const val FALLBACK_APK_NAME = "ImperialReader-V18-latest.apk"
         const val UPDATE_DIRECTORY = "app-updates"
         const val UPDATE_FILE = "latest.apk"
         const val MAX_APK_SIZE_BYTES = 200L * 1024L * 1024L

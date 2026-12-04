@@ -7,6 +7,8 @@ import com.imperialreader.data.book.NovelChapter
 import com.imperialreader.data.db.ChapterEntity
 import com.imperialreader.data.db.HistoryEntity
 import com.imperialreader.data.db.MangaEntity
+import com.imperialreader.data.source.CombinedSource
+import com.imperialreader.data.source.PawchiveSource
 import com.imperialreader.data.source.SChapter
 import com.imperialreader.data.source.SManga
 import kotlinx.coroutines.async
@@ -69,6 +71,38 @@ class MigrationCleanupIntegrationTest {
     private fun download(manga: MangaEntity, chapter: ChapterEntity): File {
         val dir = requireNotNull(app.storage.chapterDir(manga, chapter, create = true))
         return File(requireNotNull(dir.uri.path), "001.jpg").apply { writeText("download") }
+    }
+
+    @Test
+    fun existingEntryUpdatesUrlUnlessDownloadPathsMustBePreserved() = runBlocking {
+        val source = entry("url-source", "http://www.example.org/series/", title)
+        val updated = app.repo.getOrCreate(source.source, SManga("https://example.org/series", "Updated"))
+        assertEquals(source.id, updated.id)
+        assertEquals("https://example.org/series", updated.url)
+        chapter(updated, downloaded = true)
+        val preserved = app.repo.getOrCreate(
+            source.source, SManga("http://www.example.org/series/", "Renamed"), preserveDownloadPaths = true
+        )
+        assertEquals(updated.url, preserved.url)
+        assertEquals(updated.title, preserved.title)
+    }
+
+    @Test
+    fun combinedTitleFallbackKeepsPawchiveAccountsDistinct() = runBlocking {
+        val first = CombinedSource.Member("source-a", "https://example.org/a")
+        val second = CombinedSource.Member("source-b", "https://example.org/b")
+        val original = app.repo.getOrCreateCombined(title, listOf(first), null)
+        val merged = app.repo.getOrCreateCombined(title, listOf(second), null)
+        assertEquals(original.id, merged.id)
+        assertEquals(setOf(first, second), CombinedSource.decode(merged.url).toSet())
+
+        val pawOne = CombinedSource.Member(PawchiveSource.ID, "https://pawchive.pw/patreon/user/1")
+        val pawTwo = CombinedSource.Member(PawchiveSource.ID, "https://pawchive.pw/patreon/user/2")
+        val accountOne = app.repo.getOrCreateCombined(title, listOf(pawOne), null)
+        val accountTwo = app.repo.getOrCreateCombined(title, listOf(pawTwo), null)
+        assertTrue(accountOne.id != original.id)
+        assertTrue(accountOne.id != accountTwo.id)
+        assertEquals(accountOne.id, app.repo.getOrCreateCombined(title, listOf(pawOne), null).id)
     }
 
     @Test
@@ -168,6 +202,99 @@ class MigrationCleanupIntegrationTest {
             assertTrue(app.db.chapterDao().getAll(source.id).single().downloaded)
             assertTrue(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
         }
+    }
+
+    @Test
+    fun differentChapterCountsDoNotBlockCleanupAfterProgressIsTransferred() = runBlocking {
+        val source = entry("old", "missing-source")
+        val target = entry("new", "missing-target")
+        val original = chapter(source, downloaded = true)
+        val file = download(source, original)
+        app.db.chapterDao().insertAll(listOf(
+            ChapterEntity(mangaId = source.id, url = "2", name = "Chapter 2")
+        ))
+        app.db.chapterDao().insertAll(listOf(
+            ChapterEntity(mangaId = target.id, url = "destination-1", name = "Ch 1: Renamed",
+                read = true, bookmark = true, lastPageRead = 7)
+        ))
+        MigrationCleanup(app).migrateAndRemove(source, MigrationDownloads.DELETE) { Unit to target.id }
+        assertFalse(file.exists())
+        assertFalse(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
+        val persisted = app.db.chapterDao().getAll(target.id).single()
+        assertTrue(persisted.read && persisted.bookmark)
+        assertEquals(7, persisted.lastPageRead)
+    }
+
+    @Test
+    fun missingChapterWithoutProgressDoesNotLeaveDuplicateInLibrary() = runBlocking {
+        val source = entry("old", "source")
+        val target = entry("new", "target")
+        chapter(source)
+        chapter(target)
+        app.db.chapterDao().insertAll(listOf(
+            ChapterEntity(mangaId = source.id, url = "2", name = "Chapter 2")
+        ))
+        MigrationCleanup(app).migrateAndRemove(source, MigrationDownloads.KEEP) { Unit to target.id }
+        val ids = app.db.mangaDao().observeLibrary().first().map { it.manga.id }
+        assertFalse(source.id in ids)
+        assertTrue(target.id in ids)
+    }
+
+    @Test
+    fun migrationMapsProgressToClosestChapterAndMergesDestinationState() = runBlocking {
+        val source = entry("old", "fallback-source")
+        val target = entry("new", "fallback-target")
+        app.db.mangaDao().update(source.copy(categoryId = 3))
+        val sourceWithCategory = requireNotNull(app.db.mangaDao().getById(source.id))
+        app.prefs.setReaderModeFor(source.id, 0)
+        app.prefs.setReaderModeFor(target.id, 2)
+        val original = ChapterEntity(
+            mangaId = source.id, url = "source-id-20", name = "Chapter 20: Finale",
+            read = true, bookmark = false, lastPageRead = 5
+        )
+        app.db.chapterDao().insertAll(listOf(original))
+        val persistedOriginal = app.db.chapterDao().getAll(source.id).single()
+        app.db.historyDao().upsert(HistoryEntity(chapterId = persistedOriginal.id, lastRead = 123L))
+        val existing = ChapterEntity(
+            mangaId = target.id, url = "destination-id-18", name = "Chapter 18: New Finale",
+            read = false, bookmark = true, lastPageRead = 8
+        )
+        app.db.chapterDao().insertAll(listOf(existing))
+        val manager = MangaMigrationManager(app.repo)
+        val migrated = manager.migrate(
+            sourceWithCategory,
+            SManga(target.url, target.title),
+            target.source,
+            preparedTarget = MigrationChapterLoader.Snapshot(
+                SManga(target.url, target.title),
+                listOf(SChapter("destination-id-18", "Chapter 18: New Finale"))
+            )
+        )
+        assertEquals(1, migrated.copiedChapters)
+        assertEquals(0, migrated.unmatchedChapters)
+        val persisted = app.db.chapterDao().getAll(target.id).single()
+        assertTrue(persisted.read && persisted.bookmark)
+        assertEquals(8, persisted.lastPageRead)
+        val history = app.db.historyDao().forManga(target.id).single()
+        assertEquals(persisted.id, history.chapterId)
+        assertEquals(123L, history.lastRead)
+        assertEquals(3L, migrated.manga.categoryId)
+        assertEquals(2, app.prefs.readerModeFor(target.id))
+        app.prefs.sp.edit().remove("reader_mode_${target.id}").commit()
+        val migratedWithoutDestinationSetting = manager.migrate(
+            sourceWithCategory,
+            SManga(target.url, target.title),
+            target.source,
+            preparedTarget = MigrationChapterLoader.Snapshot(
+                SManga(target.url, target.title),
+                listOf(SChapter("destination-id-18", "Chapter 18: New Finale"))
+            )
+        )
+        assertEquals(0, app.prefs.readerModeFor(target.id))
+        MigrationCleanup(app).migrateAndRemove(sourceWithCategory, MigrationDownloads.KEEP) {
+            migratedWithoutDestinationSetting to migratedWithoutDestinationSetting.manga.id
+        }
+        assertFalse(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
     }
 
     @Test
@@ -306,21 +433,6 @@ class MigrationCleanupIntegrationTest {
         MigrationCleanup(app).migrateAndRemove(source, MigrationDownloads.DELETE) { Unit to target.id }
         assertFalse(partialFile.exists())
         assertFalse(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
-    }
-
-    @Test
-    fun missingChapterWithoutProgressDoesNotLeaveDuplicateInLibrary() = runBlocking {
-        val source = entry("old", "source")
-        val target = entry("new", "target")
-        chapter(source)
-        chapter(target)
-        app.db.chapterDao().insertAll(listOf(
-            ChapterEntity(mangaId = source.id, url = "2", name = "Chapter 2")
-        ))
-        MigrationCleanup(app).migrateAndRemove(source, MigrationDownloads.KEEP) { Unit to target.id }
-        val ids = app.db.mangaDao().observeLibrary().first().map { it.manga.id }
-        assertFalse(source.id in ids)
-        assertTrue(target.id in ids)
     }
 
     @Test

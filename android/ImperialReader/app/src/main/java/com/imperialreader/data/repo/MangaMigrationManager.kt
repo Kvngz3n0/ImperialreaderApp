@@ -63,25 +63,32 @@ class MangaMigrationManager(private val repo: MangaRepository) {
         fun hasProgress(index: Int): Boolean = options.chapters && oldChapters[index].let {
             it.read || it.bookmark || it.lastPageRead > 0
         }
-        val comparison = MigrationChapterMatcher.compare(
+        val sourceHistory = if (options.history) app.db.historyDao().forManga(from.id) else emptyList()
+        val historyChapterIds = sourceHistory.mapTo(HashSet()) { it.chapterId }
+        val sourceIndexes = oldChapters.indices.filter { hasProgress(it) || oldChapters[it].id in historyChapterIds }
+        val chapterTargets = MigrationChapterMatcher.mapProgress(
             oldChapters.map(MigrationChapterMatcher::from),
-            targetChapters.map(MigrationChapterMatcher::from)
+            targetChapters.map(MigrationChapterMatcher::from),
+            sourceIndexes
         )
-        val byTarget = comparison.pairs.associate { (old, new) -> new to old }
-        val copied = comparison.pairs.count { (old, _) -> hasProgress(old) }
+        val progressTargets = chapterTargets.entries
+            .filter { (oldIndex, _) -> hasProgress(oldIndex) }
+            .groupBy({ it.value }, { oldChapters[it.key] })
+        val copied = chapterTargets.keys.count(::hasProgress)
         val updated = targetChapters.mapIndexed { index, chapter ->
-            val match = byTarget[index]?.let(oldChapters::get)
-            if (match == null || !options.chapters) chapter else {
+            val matches = if (options.chapters) progressTargets[index].orEmpty() else emptyList()
+            if (matches.isEmpty()) chapter else {
                 chapter.copy(
-                    read = chapter.read || match.read,
-                    bookmark = chapter.bookmark || match.bookmark,
-                    lastPageRead = maxOf(chapter.lastPageRead, match.lastPageRead)
+                    read = chapter.read || matches.any { it.read },
+                    bookmark = chapter.bookmark || matches.any { it.bookmark },
+                    lastPageRead = maxOf(chapter.lastPageRead, matches.maxOf { it.lastPageRead })
                 )
             }
         }
         val changed = updated.filterIndexed { index, chapter -> chapter != targetChapters[index] }
-        val unmatched = comparison.leftOnly.count(::hasProgress)
-        val chapterTargets = comparison.pairs.associate { (old, new) -> oldChapters[old].id to updated[new].id }
+        val unmatched = oldChapters.indices.count { hasProgress(it) && it !in chapterTargets }
+        val chapterTargetsById = chapterTargets.mapKeys { (oldIndex, _) -> oldChapters[oldIndex].id }
+            .mapValues { (_, targetIndex) -> updated[targetIndex].id }
 
         app.db.withTransaction {
             for (chapter in changed) {
@@ -100,8 +107,7 @@ class MangaMigrationManager(private val repo: MangaRepository) {
                     dateAdded = latest.dateAdded.takeIf { it > 0L } ?: from.dateAdded.takeIf { it > 0L }
                         ?: System.currentTimeMillis(),
                     categoryId = if (options.category) {
-                        if (preparedTarget != null) latest.categoryId.takeIf { it != 0L } ?: from.categoryId
-                        else from.categoryId.takeIf { it != 0L } ?: latest.categoryId
+                        latest.categoryId.takeIf { it != 0L } ?: from.categoryId
                     } else {
                         latest.categoryId
                     },
@@ -109,12 +115,11 @@ class MangaMigrationManager(private val repo: MangaRepository) {
                     lastUpdate = System.currentTimeMillis()
                 )
             )
-            if (options.readerSettings &&
-                (preparedTarget == null || !app.prefs.sp.contains("reader_mode_${refreshed.id}"))) {
+            if (options.readerSettings && !app.prefs.sp.contains("reader_mode_${refreshed.id}")) {
                 app.prefs.setReaderModeFor(refreshed.id, app.prefs.readerModeFor(from.id))
             }
-            if (options.history) for (history in app.db.historyDao().forManga(from.id)) {
-                val targetChapterId = chapterTargets[history.chapterId] ?: continue
+            if (options.history) for (history in sourceHistory) {
+                val targetChapterId = chapterTargetsById[history.chapterId] ?: continue
                 val existing = app.db.historyDao().forChapter(targetChapterId)
                 if (existing == null || existing.lastRead < history.lastRead) {
                     app.db.historyDao().upsert(com.imperialreader.data.db.HistoryEntity(

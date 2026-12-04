@@ -2,7 +2,11 @@
 
 Imperial Reader is an Android reader for manga, manhwa, comics, EPUBs, and web novels, with support for anime and other media. It combines online sources and book catalogs with a local library, downloads, reading history, and backups.
 
-The current V19 main-branch source uses version code 36 and supports Android 8.0 (API 26) and later. This README describes the current codebase; APK releases are published separately.
+The [V18 APK on the V9 release](https://github.com/Kvngz3n0/ImperialreaderApp/releases/tag/V9) has version code 28. This branch builds on V18 source with version code 29 and supports Android 8.0 / API 26 and later. That source includes theme settings in backup/restore, a persistent retryable download queue, HLS subtitle sidecars, and refreshed MangaHot, MangaTown, ManhwaHub, Wattpad, and E-Hentai handling. Updates require the same signing certificate; do not uninstall without first backing up app data.
+
+This maintenance branch prepares V18.1 (version code 37), not yet released. It preserves the V18 package ID and signing workflow, and backports reversible chapter swipes, chapter-state protection, faster history queries, background download deletion, and Madara and MangaTown pagination fixes. Its updater selects the V18 APK asset rather than a V19 asset. Device verification is still required.
+
+The V19 MegaPlay WebVTT subtitle discovery and sidecar download changes are also backported for Anikoto and AnimePahe. Available captions can be selected with the native player subtitle control; AnimePahe's online WebView player has separate controls. Existing downloads without sidecars must be deleted and downloaded again; playback and provider availability still need device verification.
 
 ## Current features
 
@@ -21,7 +25,9 @@ The current V19 main-branch source uses version code 36 and supports Android 8.0
 
 - Organize entries with categories, filters, sorting, unread/bookmark/download badges, and chapter status/progress.
 - Source-provided publication statuses distinguish **Ongoing**, **Completed**, **Hiatus**, and **Axed**.
-- Select multiple entries to change categories, remove entries, or review bulk migration matches. Manga migrations match chapters and transfer read/bookmark/progress/history without creating duplicate destinations or chapters. Replacing a manga entry verifies the transfer before removing the original and lets you keep or delete its downloads; interrupted cleanup can be retried. Bulk migration and web-novel/catalog imports retain their originals.
+- Select multiple entries to change categories, remove entries, or review and run compatible bulk migrations. Manga, web novels, and catalog-backed book entries use separate migration/import paths.
+- Mass migration suggests only unambiguous high-confidence title matches; review possible matches manually. Chapter review fetches independent sources concurrently, reuses recent lists for two minutes, and leaves duplicate or uncertain chapter matches unmatched. Retries skip entries already migrated in the current screen.
+- Manga migrations match chapters and transfer read/bookmark/progress/history without creating duplicate destinations or chapters. Replacing a manga entry verifies the transfer before removing the original and lets you keep or delete its downloads; interrupted cleanup can be retried.
 - Refresh chapter lists or update the library for newly published chapters.
 
 ### Readers and downloads
@@ -66,9 +72,11 @@ cd android/ImperialReader
 gradle :app:testDebugUnitTest :app:assembleDebug
 ```
 
-The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. The repository-level GitHub Actions workflow is `.github/workflows/build-imperialreader-apk.yml`. Release builds require signing configuration; an unsigned APK is not suitable for distribution.
+The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. A local debug APK may use a different key and cannot necessarily update V18. The repository-level workflow `.github/workflows/build-imperialreader-apk.yml` is manually dispatched on this maintenance branch, signs the release variant using the V18 secrets, and verifies its certificate. Local release signing requires `ANDROID_V18_KEYSTORE_PATH`, `ANDROID_V18_KEYSTORE_PASSWORD`, `ANDROID_V18_KEY_ALIAS`, and `ANDROID_V18_KEY_PASSWORD`. Never commit or print these values.
 
-For V19 key recovery, encrypted backups and manual signed-release builds, see [SIGNING.md](SIGNING.md).
+Once a signed build is verified and approved for release, publish it as `ImperialReader-V18-latest.apk` on the V9 release for V18.1's updater. Older V18 installations may select a V19 asset instead and reject its different signing key; a verified V18-signed update can be installed manually without uninstalling.
+
+For V19 key recovery, encrypted backups and manual signed-release builds, see [SIGNING.md](SIGNING.md). The V19 signing workflow requires V19 source and does not sign this V18.1 branch.
 
 ## Notes
 

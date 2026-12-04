@@ -2,11 +2,29 @@ package com.imperialreader.data.repo
 
 import com.imperialreader.data.db.ChapterEntity
 import com.imperialreader.data.source.SChapter
+import com.imperialreader.data.source.MangaBallSource
+import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChapterSyncPlannerTest {
+    @Test
+    fun mangaballRefreshRetainsExistingChapterIdentityAndProgress() {
+        val existing = ChapterEntity(
+            id = 12, mangaId = 4, url = "https://mangaball.com/chapter-detail/chapter-1",
+            name = "Chapter 1", read = true, bookmark = true, lastPageRead = 7, downloaded = true
+        )
+        val chapters = MangaBallSource.parseChapters(JSONArray(
+            """[{"number_float":1,"translations":[{"id":"chapter-1","language":"en"}]}]"""
+        ))
+        val plan = ChapterSyncPlanner.plan(4, listOf(existing), chapters, true, 100L)
+        assertTrue(plan.insert.isEmpty())
+        assertEquals(existing.id, plan.update.single().id)
+        assertTrue(existing.read && existing.bookmark && existing.downloaded)
+        assertEquals(7, existing.lastPageRead)
+    }
+
     @Test
     fun keepsDownloadedChapterFolderNameDuringMigration() {
         val existing = ChapterEntity(

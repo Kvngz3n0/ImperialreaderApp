@@ -23,6 +23,10 @@ jobs:
             || { echo "Required signing secrets are missing." >&2; exit 1; }
 
       - uses: actions/checkout@v4
+      - name: Verify this is V19 source
+        run: |
+          set -eu
+          grep -Eq 'versionName[[:space:]]+"V19(\.[^"]*)?"' android/ImperialReader/app/build.gradle
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
