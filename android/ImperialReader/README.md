@@ -76,7 +76,7 @@ The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. A local
 
 Once a signed build is verified and approved for release, publish it as `ImperialReader-V18-latest.apk` on the V9 release for V18.1's updater. Older V18 installations may select a V19 asset instead and reject its different signing key; a verified V18-signed update can be installed manually without uninstalling.
 
-For V19 key recovery, encrypted backups and manual signed-release builds, see [SIGNING.md](SIGNING.md).
+For V19 key recovery, encrypted backups and manual signed-release builds, see [SIGNING.md](SIGNING.md). The V19 signing workflow requires V19 source and does not sign this V18.1 branch.
 
 ## Notes
 
