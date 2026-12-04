@@ -44,11 +44,11 @@ import androidx.media3.ui.PlayerView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.imperialreader.data.db.ChapterEntity
 import com.imperialreader.data.source.ChapterPages
+import com.imperialreader.data.source.MediaWebProtection
 import com.imperialreader.data.source.SChapter
 import com.imperialreader.data.source.SManga
 import com.imperialreader.data.source.SubtitleTrack
 import com.imperialreader.data.source.VideoOption
-import com.imperialreader.data.source.MediaWebProtection
 import com.imperialreader.data.repo.ReadingMediaKind
 import com.imperialreader.data.repo.ReadingSessionRecorder
 import com.imperialreader.util.app
@@ -60,6 +60,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
 import java.io.File
@@ -76,6 +78,14 @@ internal fun downloadedEndAction(renderedFrame: Boolean, resumed: Boolean): Down
         resumed -> DownloadedEndAction.RESTART
         else -> DownloadedEndAction.ERROR
     }
+
+internal data class EpisodeProgress(val seconds: Int, val read: Boolean)
+
+internal fun episodeProgress(position: Long, duration: Long, finished: Boolean, wasRead: Boolean): EpisodeProgress? {
+    if (duration <= 0L && !finished) return null
+    val done = finished || (duration > 0L && position >= duration * 0.9)
+    return EpisodeProgress(if (done) 0 else (position.coerceAtLeast(0L) / 1000).toInt(), done || wasRead)
+}
 
 /**
  * Dedicated player for anime sources (Source.isAnime). ReaderActivity hands anime episodes over to it; manga, comic
@@ -117,6 +127,7 @@ class AnimePlayerActivity : AppCompatActivity() {
     private var readingRecorder: ReadingSessionRecorder? = null
     private var playerActivityStarted = false
     private var webEpisodeEnded = false
+    private var webAutoStartPending = false
     private var webPositionMs = 0L
     private var webDurationMs = 0L
     private var loadJob: Job? = null
@@ -125,7 +136,8 @@ class AnimePlayerActivity : AppCompatActivity() {
 
     private val prefs by lazy { getSharedPreferences("anime_player", MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val progressScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val progressMutex = Mutex()
     private val saver = object : Runnable {
         override fun run() {
             saveProgress(false)
@@ -617,6 +629,7 @@ class AnimePlayerActivity : AppCompatActivity() {
                         null
                     )
                     handler.postDelayed(webPlaybackProbe, 1_000)
+                    tapWebPlayerToStart(view)
                 }
             }
             webChromeClient = object : WebChromeClient() {
@@ -692,7 +705,29 @@ class AnimePlayerActivity : AppCompatActivity() {
             toast(if (delta > 0) "No next episode" else "No previous episode")
             return
         }
+        webAutoStartPending = true
         loadEpisode(target.id, null)
+    }
+
+    // Embedded players live in cross-origin iframes where script cannot call play(), so a single tap on the player starts them.
+    private fun tapWebPlayerToStart(web: WebView) {
+        if (!webAutoStartPending) return
+        handler.postDelayed({
+            if (!webAutoStartPending || webPlayer !== web || web.visibility != View.VISIBLE || !playerActivityStarted) return@postDelayed
+            if (webPositionMs > 0L) {
+                webAutoStartPending = false
+                return@postDelayed
+            }
+            val x = web.width / 2f
+            val y = web.height / 2f
+            val now = android.os.SystemClock.uptimeMillis()
+            for (action in intArrayOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
+                val event = android.view.MotionEvent.obtain(now, now + 50, action, x, y, 0)
+                web.dispatchTouchEvent(event)
+                event.recycle()
+            }
+            webAutoStartPending = false
+        }, 3_000)
     }
 
     private fun saveProgress(finished: Boolean) {
@@ -701,12 +736,11 @@ class AnimePlayerActivity : AppCompatActivity() {
         val id = chapterId
         if (id == 0L) return
         val duration = p?.duration?.takeIf { it > 0L } ?: webDurationMs
-        if (duration <= 0L) return
         val position = p?.currentPosition?.coerceAtLeast(0L) ?: webPositionMs
-        val done = finished || position >= duration * 0.9
-        val read = done || episodeWasRead
-        val seconds = if (done) 0 else (position / 1000).toInt()
-        if (read) episodeWasRead = true
-        ioScope.launch { app.db.chapterDao().saveProgress(id, seconds, read) }
+        val progress = episodeProgress(position, duration, finished, episodeWasRead) ?: return
+        if (progress.read) episodeWasRead = true
+        progressScope.launch {
+            progressMutex.withLock { app.db.chapterDao().saveProgress(id, progress.seconds, progress.read) }
+        }
     }
 }

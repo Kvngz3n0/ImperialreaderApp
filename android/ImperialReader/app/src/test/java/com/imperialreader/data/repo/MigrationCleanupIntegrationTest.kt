@@ -7,6 +7,8 @@ import com.imperialreader.data.book.NovelChapter
 import com.imperialreader.data.db.ChapterEntity
 import com.imperialreader.data.db.HistoryEntity
 import com.imperialreader.data.db.MangaEntity
+import com.imperialreader.data.source.CombinedSource
+import com.imperialreader.data.source.PawchiveSource
 import com.imperialreader.data.source.SChapter
 import com.imperialreader.data.source.SManga
 import kotlinx.coroutines.async
@@ -69,6 +71,38 @@ class MigrationCleanupIntegrationTest {
     private fun download(manga: MangaEntity, chapter: ChapterEntity): File {
         val dir = requireNotNull(app.storage.chapterDir(manga, chapter, create = true))
         return File(requireNotNull(dir.uri.path), "001.jpg").apply { writeText("download") }
+    }
+
+    @Test
+    fun existingEntryUpdatesUrlUnlessDownloadPathsMustBePreserved() = runBlocking {
+        val source = entry("url-source", "http://www.example.org/series/", title)
+        val updated = app.repo.getOrCreate(source.source, SManga("https://example.org/series", "Updated"))
+        assertEquals(source.id, updated.id)
+        assertEquals("https://example.org/series", updated.url)
+        chapter(updated, downloaded = true)
+        val preserved = app.repo.getOrCreate(
+            source.source, SManga("http://www.example.org/series/", "Renamed"), preserveDownloadPaths = true
+        )
+        assertEquals(updated.url, preserved.url)
+        assertEquals(updated.title, preserved.title)
+    }
+
+    @Test
+    fun combinedTitleFallbackKeepsPawchiveAccountsDistinct() = runBlocking {
+        val first = CombinedSource.Member("source-a", "https://example.org/a")
+        val second = CombinedSource.Member("source-b", "https://example.org/b")
+        val original = app.repo.getOrCreateCombined(title, listOf(first), null)
+        val merged = app.repo.getOrCreateCombined(title, listOf(second), null)
+        assertEquals(original.id, merged.id)
+        assertEquals(setOf(first, second), CombinedSource.decode(merged.url).toSet())
+
+        val pawOne = CombinedSource.Member(PawchiveSource.ID, "https://pawchive.pw/patreon/user/1")
+        val pawTwo = CombinedSource.Member(PawchiveSource.ID, "https://pawchive.pw/patreon/user/2")
+        val accountOne = app.repo.getOrCreateCombined(title, listOf(pawOne), null)
+        val accountTwo = app.repo.getOrCreateCombined(title, listOf(pawTwo), null)
+        assertTrue(accountOne.id != original.id)
+        assertTrue(accountOne.id != accountTwo.id)
+        assertEquals(accountOne.id, app.repo.getOrCreateCombined(title, listOf(pawOne), null).id)
     }
 
     @Test
@@ -189,6 +223,21 @@ class MigrationCleanupIntegrationTest {
         val persisted = app.db.chapterDao().getAll(target.id).single()
         assertTrue(persisted.read && persisted.bookmark)
         assertEquals(7, persisted.lastPageRead)
+    }
+
+    @Test
+    fun missingChapterWithoutProgressDoesNotLeaveDuplicateInLibrary() = runBlocking {
+        val source = entry("old", "source")
+        val target = entry("new", "target")
+        chapter(source)
+        chapter(target)
+        app.db.chapterDao().insertAll(listOf(
+            ChapterEntity(mangaId = source.id, url = "2", name = "Chapter 2")
+        ))
+        MigrationCleanup(app).migrateAndRemove(source, MigrationDownloads.KEEP) { Unit to target.id }
+        val ids = app.db.mangaDao().observeLibrary().first().map { it.manga.id }
+        assertFalse(source.id in ids)
+        assertTrue(target.id in ids)
     }
 
     @Test
