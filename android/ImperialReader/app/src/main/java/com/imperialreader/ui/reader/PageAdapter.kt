@@ -256,11 +256,13 @@ class PageAdapter(
         val speedButton: TextView,
         val seekBar: SeekBar,
         val timeLabel: TextView,
+        val durationLabel: TextView,
         val fullScreenButton: TextView,
         val progress: ProgressBar,
         val error: TextView
     ) : RecyclerView.ViewHolder(root) {
         var fullScreen = false
+        var controlBarHiddenInFullScreen = false
         var controlUpdate: Runnable? = null
         var playbackSpeed = 1f
         var mediaPlayer: android.media.MediaPlayer? = null
@@ -322,6 +324,7 @@ class PageAdapter(
             textSize = 14f
             gravity = Gravity.CENTER
             minWidth = ctx.dp(48)
+            minHeight = ctx.dp(48)
             setPadding(ctx.dp(8), ctx.dp(10), ctx.dp(8), ctx.dp(10))
             background = GradientDrawable().apply {
                 setColor(0xCC202020.toInt())
@@ -338,19 +341,22 @@ class PageAdapter(
         val speedButton = videoButton("1x", "Playback speed")
         val seekBar = SeekBar(ctx).apply {
             max = 1000
-            layoutParams = LinearLayout.LayoutParams(0, wrap, 1f).apply {
-                marginStart = ctx.dp(8)
-                marginEnd = ctx.dp(8)
+            layoutParams = LinearLayout.LayoutParams(0, ctx.dp(40), 1f).apply {
+                marginStart = ctx.dp(4)
+                marginEnd = ctx.dp(4)
             }
             contentDescription = "Video position"
         }
-        val timeLabel = TextView(ctx).apply {
+        fun timeText(label: String, description: String, align: Int) = TextView(ctx).apply {
             setTextColor(android.graphics.Color.WHITE)
-            textSize = 11f
-            minWidth = ctx.dp(76)
-            gravity = Gravity.CENTER
-            text = "0:00 / 0:00"
+            textSize = 12f
+            minWidth = ctx.dp(40)
+            gravity = align
+            text = label
+            contentDescription = description
         }
+        val timeLabel = timeText("0:00", "Current position", Gravity.CENTER_VERTICAL or Gravity.START)
+        val durationLabel = timeText("0:00", "Video duration", Gravity.CENTER_VERTICAL or Gravity.END)
         val videoControlBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
@@ -370,8 +376,9 @@ class PageAdapter(
             addView(LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                addView(seekBar)
                 addView(timeLabel)
+                addView(seekBar)
+                addView(durationLabel)
             })
             addView(LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -448,14 +455,67 @@ class PageAdapter(
         root.addView(error)
         return VH(
             root, image, video, pawchivePlayerView, mediaController, videoControlsButton, videoControlBar, rewindButton,
-            playPauseButton, forwardButton, speedButton, seekBar, timeLabel, fullScreenButton, progress, error
+            playPauseButton, forwardButton, speedButton, seekBar, timeLabel, durationLabel, fullScreenButton, progress, error
         )
     }
 
     override fun onBindViewHolder(h: VH, position: Int) {
         h.image.resetZoom()
         boundHolders[position] = h
+        applyOverlayInsets(h)
         load(h, position)
+    }
+
+    /** Keeps video controls clear of the reader's top/bottom navigation bars and system insets. */
+    fun refreshOverlayInsets() {
+        boundHolders.values.forEach(::applyOverlayInsets)
+    }
+
+    private fun applyOverlayInsets(h: VH) {
+        val ctx = h.root.context
+        val activity = ctx.findActivity()
+        val system = ViewCompat.getRootWindowInsets(h.root)
+            ?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            ?: androidx.core.graphics.Insets.NONE
+        fun barSize(id: Int): Int = activity?.findViewById<View>(id)
+            ?.takeIf { it.visibility == View.VISIBLE }?.height ?: 0
+        val top = maxOf(barSize(R.id.readerTop), system.top)
+        val bottom = maxOf(barSize(R.id.readerBottom), system.bottom)
+        (h.videoControlBar.layoutParams as? FrameLayout.LayoutParams)?.let {
+            val start = ctx.dp(12) + system.left
+            val end = ctx.dp(12) + system.right
+            val bottomMargin = ctx.dp(12) + bottom
+            if (it.leftMargin != start || it.rightMargin != end || it.bottomMargin != bottomMargin) {
+                it.setMargins(start, 0, end, bottomMargin)
+                h.videoControlBar.layoutParams = it
+            }
+        }
+        (h.fullScreenButton.layoutParams as? FrameLayout.LayoutParams)?.let {
+            val topMargin = ctx.dp(16) + top
+            val end = ctx.dp(16) + system.right
+            if (it.topMargin != topMargin || it.marginEnd != end) {
+                it.topMargin = topMargin
+                it.marginEnd = end
+                h.fullScreenButton.layoutParams = it
+            }
+        }
+        (h.videoControlsButton.layoutParams as? FrameLayout.LayoutParams)?.let {
+            val topMargin = ctx.dp(16) + top
+            if (it.topMargin != topMargin) {
+                it.topMargin = topMargin
+                h.videoControlsButton.layoutParams = it
+            }
+        }
+    }
+
+    /** True when a reader tap landed on a visible video control, which must not toggle the reader chrome. */
+    fun isVideoControlTouch(rawX: Int, rawY: Int): Boolean {
+        val rect = android.graphics.Rect()
+        return boundHolders.values.any { h ->
+            listOf(h.videoControlBar, h.fullScreenButton, h.videoControlsButton).any { v ->
+                v.visibility == View.VISIBLE && v.getGlobalVisibleRect(rect) && rect.contains(rawX, rawY)
+            }
+        }
     }
 
     fun setActivePage(position: Int) {
@@ -571,8 +631,7 @@ class PageAdapter(
             }
             h.video.setOnClickListener {
                 if (enhancedVideoControls) {
-                    h.videoControlBar.visibility =
-                        if (h.videoControlBar.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                    if (h.fullScreen) toggleVideoControlBar(h)
                     return@setOnClickListener
                 }
                 if (!h.mediaController.isShowing) {
@@ -812,7 +871,8 @@ class PageAdapter(
         if (duration > 0 && !holder.seekBar.isPressed) {
             holder.seekBar.progress = (current.toLong() * holder.seekBar.max / duration).toInt()
         }
-        holder.timeLabel.text = "${formatVideoTime(current)} / ${formatVideoTime(duration.coerceAtLeast(0))}"
+        holder.timeLabel.text = formatVideoTime(current)
+        holder.durationLabel.text = formatVideoTime(duration.coerceAtLeast(0))
     }
 
     private fun formatVideoTime(milliseconds: Int): String {
@@ -859,8 +919,7 @@ class PageAdapter(
         holder.fullScreenButton.setOnClickListener { toggleFullScreen(holder) }
         holder.pawchivePlayerView?.visibility = View.VISIBLE
         holder.pawchivePlayerView?.setOnClickListener {
-            holder.videoControlBar.visibility =
-                if (holder.videoControlBar.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            if (holder.fullScreen) toggleVideoControlBar(holder)
         }
         holder.playbackSpeed = 1f
         holder.pawchiveVideoTrackUnavailable = false
@@ -965,6 +1024,13 @@ class PageAdapter(
         holder.mediaPlayer = null
     }
 
+    // Outside full screen the controls stay put so the reader's own tap-to-hide navigation cannot hide them too.
+    private fun toggleVideoControlBar(holder: VH) {
+        val show = holder.videoControlBar.visibility != View.VISIBLE
+        holder.videoControlBar.visibility = if (show) View.VISIBLE else View.GONE
+        holder.controlBarHiddenInFullScreen = !show
+    }
+
     private fun toggleFullScreen(holder: VH) {
         val activity = holder.root.context.findActivity() ?: return
         if (holder.fullScreen) {
@@ -985,6 +1051,7 @@ class PageAdapter(
         holder.fullScreen = true
         holder.fullScreenButton.text = "EXIT FULL SCREEN"
         holder.fullScreenButton.contentDescription = "Exit full screen video"
+        applyOverlayInsets(holder)
     }
 
     private fun exitFullScreen(holder: VH) {
@@ -999,8 +1066,13 @@ class PageAdapter(
             else controller.hide(WindowInsetsCompat.Type.systemBars())
         }
         holder.fullScreen = false
+        if (holder.controlBarHiddenInFullScreen) {
+            holder.controlBarHiddenInFullScreen = false
+            holder.videoControlBar.visibility = View.VISIBLE
+        }
         holder.fullScreenButton.text = "FULL SCREEN"
         holder.fullScreenButton.contentDescription = "Enter full screen video"
+        applyOverlayInsets(holder)
     }
 
     private tailrec fun Context.findActivity(): Activity? = when (this) {

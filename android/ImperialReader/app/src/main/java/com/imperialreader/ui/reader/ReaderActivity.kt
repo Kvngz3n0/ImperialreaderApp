@@ -140,11 +140,17 @@ class ReaderActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity() {
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             topBar.updatePadding(top = topBase + bars.top)
             bottomBar.updatePadding(bottom = bottomBase + bars.bottom)
+            pageAdapter?.refreshOverlayInsets()
             insets
         }
 
         topBar.visibility = View.GONE
         bottomBar.visibility = View.GONE
+        val refreshVideoInsets = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            pageAdapter?.refreshOverlayInsets()
+        }
+        topBar.addOnLayoutChangeListener(refreshVideoInsets)
+        bottomBar.addOnLayoutChangeListener(refreshVideoInsets)
         applySystemBars(visible = !app.prefs.fullscreen)
 
         findViewById<ImageButton>(R.id.btnBack).setOnClickListener { finish() }
@@ -215,6 +221,7 @@ class ReaderActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity() {
             override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
                 if (!pagerMode || pageZoomed || pages.isEmpty() || e1 == null || !isInside(pager, e1)) return false
                 if (overlaysVisible && (isInside(topBar, e1) || isInside(bottomBar, e1))) return false
+                if (pageAdapter?.isVideoControlTouch(e1.rawX.toInt(), e1.rawY.toInt()) == true) return false
                 val dx = e2.rawX - e1.rawX
                 val dy = e2.rawY - e1.rawY
                 if (abs(dx) < 48 * resources.displayMetrics.density || abs(dx) <= abs(dy)) return false
@@ -552,6 +559,7 @@ class ReaderActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity() {
 
     private fun handleTap(e: MotionEvent) {
         if (overlaysVisible && (isInside(topBar, e) || isInside(bottomBar, e))) return
+        if (pageAdapter?.isVideoControlTouch(e.rawX.toInt(), e.rawY.toInt()) == true) return
         if (!app.prefs.tapNavigation || pages.isEmpty()) {
             toggleOverlays()
             return
@@ -594,6 +602,7 @@ class ReaderActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity() {
         val v = if (visible) View.VISIBLE else View.GONE
         topBar.visibility = v
         bottomBar.visibility = v
+        pageAdapter?.refreshOverlayInsets()
         if (app.prefs.fullscreen) applySystemBars(visible)
     }
 
