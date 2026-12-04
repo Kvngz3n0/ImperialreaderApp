@@ -42,6 +42,9 @@ import com.imperialreader.data.source.CombinedSource
 import com.imperialreader.data.source.MangasPage
 import com.imperialreader.data.source.SManga
 import com.imperialreader.data.source.normalizeTitle
+import com.imperialreader.data.source.PawchiveSource
+import com.imperialreader.data.source.pawchiveCreatorLabel
+import com.imperialreader.data.repo.MigrationEntryIdentity
 import com.imperialreader.data.network.CloudflareException
 import com.imperialreader.data.source.HttpStatusException
 import com.imperialreader.ui.books.BookActions
@@ -146,6 +149,13 @@ private class SourceSearchWork(
     val deadlineBudget = SearchDeadlineBudget()
     var metadataTimedOut = false
 }
+
+internal fun globalSearchGroupKey(sourceId: String, manga: SManga): String =
+    if (sourceId == PawchiveSource.ID) {
+        MigrationEntryIdentity.memberKey(CombinedSource.Member(sourceId, manga.url))
+    } else {
+        normalizeTitle(manga.title)
+    }
 
 private data class GroupMember(val sourceId: String, val manga: SManga)
 
@@ -401,9 +411,9 @@ class GlobalSearchActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity
         val q = normalizeTitle(currentQuery)
         return when {
             q.isBlank() -> 3
-            g.key == q -> 0
-            g.key.contains(q) -> 1
-            q.contains(g.key) -> 2
+            normalizeTitle(g.title) == q -> 0
+            normalizeTitle(g.title).contains(q) -> 1
+            q.contains(normalizeTitle(g.title)) -> 2
             else -> 3
         }
     }
@@ -417,7 +427,8 @@ class GlobalSearchActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity
         )
         val close = sorted.filter { group ->
             relevance(group) <= 2 || group.members.any {
-                it.manga.genre?.contains(currentQuery, ignoreCase = true) == true
+                it.sourceId == PawchiveSource.ID ||
+                    it.manga.genre?.contains(currentQuery, ignoreCase = true) == true
             }
         }
         return (if (currentQuery.isBlank()) sorted else close).take(30)
@@ -436,8 +447,10 @@ class GlobalSearchActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity
                 sourcesLabel
             ).joinToString(" • ")
         }
+        val account = g.members.singleOrNull()?.takeIf { it.sourceId == PawchiveSource.ID }
+            ?.let { pawchiveCreatorLabel(it.manga.url) }
         return RowItem(
-            key = "g${g.key}", title = g.title, subtitle = subtitle, cover = g.cover,
+            key = "g${g.key}", title = g.title, subtitle = listOfNotNull(account, subtitle).joinToString(" • "), cover = g.cover,
             headers = g.coverHeaders, tag = g
         )
     }
@@ -1286,6 +1299,7 @@ class GlobalSearchActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity
                         key = "${work.source.id}${manga.url}",
                         title = manga.title,
                         cover = manga.thumbnailUrl,
+                        badge2 = if (work.source.id == PawchiveSource.ID) pawchiveCreatorLabel(manga.url) else null,
                         headers = headers,
                         tag = manga
                     )
@@ -1619,7 +1633,7 @@ class GlobalSearchActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity
         return baseDelay + jitter
     }
 
-    /** Groups every source's hits by normalised title so the same series shows up once. */
+    /** Groups series by title; Pawchive creators retain their account identity. */
     private fun rebuildGroups() = synchronized(searchResultsLock) {
         rebuildGroupsLocked()
     }
@@ -1628,8 +1642,8 @@ class GlobalSearchActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity
         val byKey = LinkedHashMap<String, MutableList<GroupMember>>()
         for ((sid, list) in hits) {
             for (m in list) {
-                val key = normalizeTitle(m.title)
-                if (key.isBlank()) continue
+                if (normalizeTitle(m.title).isBlank()) continue
+                val key = globalSearchGroupKey(sid, m)
                 val members = byKey.getOrPut(key) { mutableListOf() }
                 if (members.none { it.sourceId == sid }) members.add(GroupMember(sid, m))
             }
@@ -1699,7 +1713,12 @@ class GlobalSearchActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity
                 val members = group.members
                     .sortedByDescending { counts[it.sourceId] ?: -1 }
                     .map { CombinedSource.Member(it.sourceId, it.manga.url) }
-                val manga = app.repo.getOrCreateCombined(group.title, members, group.cover)
+                val pawchive = group.members.singleOrNull()?.takeIf { it.sourceId == PawchiveSource.ID }
+                val manga = if (pawchive != null) {
+                    app.repo.getOrCreate(pawchive.sourceId, pawchive.manga)
+                } else {
+                    app.repo.getOrCreateCombined(group.title, members, group.cover)
+                }
                 if (addToLibrary) {
                     if (manga.favorite) toast("Already in your library")
                     else if (LibraryActions.addToLibrary(this@GlobalSearchActivity, manga)) toast("Added “${group.title}” to your library")

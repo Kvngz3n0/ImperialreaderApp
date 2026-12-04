@@ -11,6 +11,14 @@ import java.net.URI
 import java.text.SimpleDateFormat
 import java.util.Locale
 
+internal fun pawchiveCreatorLabel(url: String): String? {
+    val parts = runCatching { URI(url).path?.trim('/')?.split('/') }.getOrNull() ?: return null
+    if (parts.size != 3 || parts[1] != "user" ||
+        parts[0].isBlank() || parts[2].isBlank()
+    ) return null
+    return "${parts[0].replaceFirstChar { it.uppercase() }} · ${parts[2]}"
+}
+
 class PawchiveSource : HttpSource() {
     private data class Creator(
         val id: String,
@@ -23,7 +31,7 @@ class PawchiveSource : HttpSource() {
 
     private data class MediaFile(val path: String)
 
-    override val id = "pawchive_pw"
+    override val id = ID
     override val name = "Pawchive"
     override val lang = "en"
     override val baseUrl = "https://pawchive.pw"
@@ -254,9 +262,10 @@ class PawchiveSource : HttpSource() {
         }.getOrDefault(0L)
     }
 
-    private companion object {
-        const val PAGE_SIZE = 50
-        const val MAX_CHAPTERS = 1000
-        val MEDIA_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "avif", "mp4")
+    companion object {
+        const val ID = "pawchive_pw"
+        private const val PAGE_SIZE = 50
+        private const val MAX_CHAPTERS = 1000
+        private val MEDIA_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "avif", "mp4")
     }
 }

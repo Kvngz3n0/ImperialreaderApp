@@ -416,7 +416,12 @@ class SourceBrowseActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity
                 title = it.title,
                 cover = it.thumbnailUrl,
                 badge1 = if (it.url in favoriteUrls) "In library" else null,
-                badge2 = if (galleryBrowse()) mediaTypes[it.url] else null,
+                badge2 = when {
+                    galleryBrowse() -> mediaTypes[it.url]
+                    source.id == com.imperialreader.data.source.PawchiveSource.ID ->
+                        com.imperialreader.data.source.pawchiveCreatorLabel(it.url)
+                    else -> null
+                },
                 headers = headers,
                 tag = it
             )

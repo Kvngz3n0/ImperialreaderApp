@@ -1,6 +1,8 @@
 package com.imperialreader.ui.browse
 
 import com.imperialreader.data.source.MangasPage
+import com.imperialreader.data.source.PawchiveSource
+import com.imperialreader.data.source.pawchiveCreatorLabel
 import com.imperialreader.data.source.SChapter
 import com.imperialreader.data.source.SManga
 import com.imperialreader.data.source.Source
@@ -16,6 +18,19 @@ import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 
 class BrowseAggregationTest {
+    @Test
+    fun globalSearchKeepsPawchiveAccountsSeparateEvenWhenNamesMatch() {
+        val first = SManga("https://pawchive.pw/patreon/user/63336773", "DDD")
+        val second = SManga("https://pawchive.pw/patreon/user/87013064", "DDD")
+        val firstKey = globalSearchGroupKey(PawchiveSource.ID, first)
+        assertTrue(firstKey != globalSearchGroupKey(PawchiveSource.ID, second))
+        assertTrue(firstKey != globalSearchGroupKey("other", first))
+        assertEquals(firstKey, globalSearchGroupKey(PawchiveSource.ID, first.copy(url = first.url + "/?utm_source=feed")))
+        assertEquals("Patreon · 63336773", pawchiveCreatorLabel(first.url))
+        assertEquals("Patreon · 87013064", pawchiveCreatorLabel(second.url))
+        assertEquals(globalSearchGroupKey("source-a", first), globalSearchGroupKey("source-b", second))
+    }
+
     private class Fake(
         override val id: String,
         override val nsfw: Boolean = false,

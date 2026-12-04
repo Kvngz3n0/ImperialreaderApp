@@ -10,6 +10,7 @@ import com.imperialreader.data.book.BookSources
 import com.imperialreader.data.source.SChapter
 import com.imperialreader.data.source.CombinedSource
 import com.imperialreader.data.source.SManga
+import com.imperialreader.data.source.PawchiveSource
 import com.imperialreader.data.source.normalizeTitle
 import com.imperialreader.data.storage.LocalScanner
 import com.imperialreader.data.update.LibraryRefreshConcurrencyController
@@ -94,7 +95,23 @@ class MangaRepository(private val ctx: Context) {
     suspend fun findDuplicates(manga: MangaEntity): List<MangaEntity> {
         val key = normalizeTitle(manga.title)
         if (key.isBlank()) return emptyList()
-        return db.mangaDao().getFavoritesList().filter { it.id != manga.id && normalizeTitle(it.title) == key }
+        val pawchiveKeys = pawchiveMemberKeys(manga)
+        return db.mangaDao().getFavoritesList().filter {
+            val otherKeys = pawchiveMemberKeys(it)
+            it.id != manga.id && normalizeTitle(it.title) == key &&
+                if (pawchiveKeys.isNotEmpty() || otherKeys.isNotEmpty()) {
+                    pawchiveKeys.any(otherKeys::contains)
+                } else true
+        }
+    }
+
+    private fun pawchiveMemberKeys(manga: MangaEntity): Set<String> {
+        val members = when (manga.source) {
+            PawchiveSource.ID -> listOf(CombinedSource.Member(manga.source, manga.url))
+            CombinedSource.ID -> CombinedSource.decode(manga.url).filter { it.sourceId == PawchiveSource.ID }
+            else -> emptyList()
+        }
+        return members.mapTo(HashSet(), MigrationEntryIdentity::memberKey)
     }
 
     suspend fun toggleFavorite(manga: MangaEntity): Boolean {

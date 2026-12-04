@@ -2,6 +2,7 @@ package com.imperialreader.data.repo
 
 import com.imperialreader.data.db.MangaEntity
 import com.imperialreader.data.source.CombinedSource
+import com.imperialreader.data.source.PawchiveSource
 import com.imperialreader.data.source.SManga
 import java.net.URI
 import java.net.IDN
@@ -42,6 +43,7 @@ internal object MigrationEntryIdentity {
     fun matches(sourceId: String, candidate: SManga, existing: MangaEntity): Boolean {
         if (existing.source != sourceId) return false
         if (canonicalUrl(candidate.url) == canonicalUrl(existing.url)) return true
+        if (sourceId == PawchiveSource.ID) return false
         val title = MigrationMatcher.normalize(candidate.title)
         if (title.isBlank() || title != MigrationMatcher.normalize(existing.title)) return false
         val candidateHost = runCatching { URI(candidate.url).host?.lowercase(Locale.ROOT)?.removePrefix("www.") }.getOrNull()
