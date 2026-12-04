@@ -30,18 +30,31 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.appcompat.widget.AppCompatImageView
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.PlayerView
 import coil.load
 import coil.size.Size
 import coil.transform.Transformation
 import com.imperialreader.R
 import com.imperialreader.data.source.MangaFirePageTransform
 import com.imperialreader.util.dp
+import com.imperialreader.util.app
 import kotlin.math.min
 
 internal fun missingVideoTrack(trackTypes: List<Int>): Boolean =
     MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO in trackTypes &&
         MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_VIDEO !in trackTypes &&
         MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_UNKNOWN !in trackTypes
+
+internal fun hasPlayableVideoTrack(tracks: List<Pair<Int, Boolean>>): Boolean =
+    tracks.any { (type, supported) -> type == C.TRACK_TYPE_VIDEO && supported }
 
 class ZoomablePageImageView(context: Context, private val webtoonMode: Boolean) : AppCompatImageView(context) {
     private val pageMatrix = Matrix()
@@ -232,6 +245,7 @@ class PageAdapter(
         val root: FrameLayout,
         val image: ZoomablePageImageView,
         val video: VideoView,
+        val pawchivePlayerView: PlayerView?,
         val mediaController: MediaController,
         val videoControlsButton: TextView,
         val videoControlBar: LinearLayout,
@@ -249,6 +263,8 @@ class PageAdapter(
         var controlUpdate: Runnable? = null
         var playbackSpeed = 1f
         var mediaPlayer: android.media.MediaPlayer? = null
+        var exoPlayer: ExoPlayer? = null
+        var pawchiveVideoTrackUnavailable = false
         var resumeAfterPause = false
         var topBarVisibility = View.GONE
         var bottomBarVisibility = View.GONE
@@ -275,6 +291,13 @@ class PageAdapter(
             layoutParams = FrameLayout.LayoutParams(match, match, Gravity.CENTER)
             visibility = View.GONE
         }
+        val pawchivePlayerView = if (sourceId == "pawchive_pw") {
+            PlayerView(ctx).apply {
+                layoutParams = FrameLayout.LayoutParams(match, match, Gravity.CENTER)
+                useController = false
+                visibility = View.GONE
+            }
+        } else null
         if (sourceId == "pawchive_pw") {
             video.holder.addCallback(object : SurfaceHolder.Callback {
                 override fun surfaceCreated(holder: SurfaceHolder) {
@@ -415,13 +438,14 @@ class PageAdapter(
         }
         root.addView(image)
         root.addView(video)
+        pawchivePlayerView?.let(root::addView)
         root.addView(videoControlsButton)
         root.addView(videoControlBar)
         root.addView(fullScreenButton)
         root.addView(progress)
         root.addView(error)
         return VH(
-            root, image, video, mediaController, videoControlsButton, videoControlBar, rewindButton,
+            root, image, video, pawchivePlayerView, mediaController, videoControlsButton, videoControlBar, rewindButton,
             playPauseButton, forwardButton, speedButton, seekBar, timeLabel, fullScreenButton, progress, error
         )
     }
@@ -441,6 +465,7 @@ class PageAdapter(
                 exitFullScreen(holder)
                 setVideoPageLayout(holder, false)
                 holder.video.stopPlayback()
+                releasePawchivePlayer(holder)
                 holder.video.visibility = View.GONE
                 holder.mediaController.hide()
                 stopControlUpdates(holder)
@@ -462,19 +487,22 @@ class PageAdapter(
     fun pauseVideo() {
         boundHolders[activePage]?.takeIf { holder ->
             pages.getOrNull(activePage)?.let { isVideoPage(holder.root.context, it) } == true &&
-                holder.video.visibility == View.VISIBLE
+                (holder.video.visibility == View.VISIBLE || holder.pawchivePlayerView?.visibility == View.VISIBLE)
         }?.let { holder ->
-            holder.resumeAfterPause = holder.video.isPlaying
-            holder.video.pause()
+            val player = holder.exoPlayer
+            holder.resumeAfterPause = player?.isPlaying ?: holder.video.isPlaying
+            player?.pause() ?: holder.video.pause()
         }
     }
 
     fun resumeVideo() {
         boundHolders[activePage]?.takeIf { holder ->
             pages.getOrNull(activePage)?.let { isVideoPage(holder.root.context, it) } == true &&
-                holder.video.visibility == View.VISIBLE
+                (holder.video.visibility == View.VISIBLE || holder.pawchivePlayerView?.visibility == View.VISIBLE)
         }?.let { holder ->
-            if (!enhancedVideoControls || holder.resumeAfterPause) holder.video.start()
+            if (!enhancedVideoControls || holder.resumeAfterPause) {
+                holder.exoPlayer?.play() ?: holder.video.start()
+            }
         }
     }
 
@@ -488,6 +516,7 @@ class PageAdapter(
             exitFullScreen(h)
             setVideoPageLayout(h, false)
             h.video.stopPlayback()
+            releasePawchivePlayer(h)
             h.video.setOnPreparedListener(null)
             h.video.setOnErrorListener(null)
             h.mediaController.hide()
@@ -507,6 +536,10 @@ class PageAdapter(
         }
         h.progress.visibility = View.VISIBLE
         if (isVideoPage(h.root.context, url)) {
+            if (sourceId == "pawchive_pw") {
+                loadPawchiveVideo(h, position, url)
+                return
+            }
             h.video.stopPlayback()
             setVideoPageLayout(h, true)
             h.image.load(null)
@@ -630,6 +663,7 @@ class PageAdapter(
             if (enhancedVideoControls) h.video.start()
             return
         }
+        releasePawchivePlayer(h)
         exitFullScreen(h)
         setVideoPageLayout(h, false)
         h.video.stopPlayback()
@@ -701,19 +735,21 @@ class PageAdapter(
 
     private fun configureVideoControls(holder: VH) {
         holder.rewindButton.setOnClickListener {
-            holder.video.seekTo((holder.video.currentPosition - 10_000).coerceAtLeast(0))
+            seekVideo(holder, (currentVideoPosition(holder) - 10_000).coerceAtLeast(0))
         }
         holder.forwardButton.setOnClickListener {
-            val duration = holder.video.duration
-            if (duration > 0) holder.video.seekTo((holder.video.currentPosition + 10_000).coerceAtMost(duration))
+            val duration = videoDuration(holder)
+            if (duration > 0) seekVideo(holder, (currentVideoPosition(holder) + 10_000).coerceAtMost(duration))
         }
         holder.playPauseButton.setOnClickListener {
-            if (holder.video.isPlaying) {
-                holder.video.pause()
+            val exo = holder.exoPlayer
+            if (exo?.isPlaying ?: holder.video.isPlaying) {
+                holder.exoPlayer?.pause() ?: holder.video.pause()
                 holder.playPauseButton.text = "Play"
                 holder.playPauseButton.contentDescription = "Play video"
             } else {
-                holder.video.start()
+                if (exo?.playbackState == Player.STATE_ENDED) exo.seekTo(0L)
+                holder.exoPlayer?.play() ?: holder.video.start()
                 holder.playPauseButton.text = "Pause"
                 holder.playPauseButton.contentDescription = "Pause video"
             }
@@ -721,11 +757,19 @@ class PageAdapter(
         holder.speedButton.setOnClickListener {
             val speeds = listOf(0.5f, 1f, 1.25f, 1.5f, 2f)
             val next = speeds[(speeds.indexOf(holder.playbackSpeed) + 1) % speeds.size]
-            val player = holder.mediaPlayer ?: return@setOnClickListener
+            val exoPlayer = holder.exoPlayer
+            val player = holder.mediaPlayer
+            if (exoPlayer == null && player == null) return@setOnClickListener
             try {
-                val playing = holder.video.isPlaying
-                player.playbackParams = player.playbackParams.setSpeed(next)
-                if (!playing) holder.video.pause()
+                val playing = exoPlayer?.isPlaying ?: holder.video.isPlaying
+                if (exoPlayer != null) {
+                    exoPlayer.setPlaybackSpeed(next)
+                } else {
+                    player!!.playbackParams = player.playbackParams.setSpeed(next)
+                }
+                if (!playing) {
+                    exoPlayer?.pause() ?: holder.video.pause()
+                }
                 holder.playbackSpeed = next
                 holder.speedButton.text = "${next}x"
             } catch (e: IllegalArgumentException) {
@@ -734,8 +778,8 @@ class PageAdapter(
         }
         holder.seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                if (fromUser && holder.video.duration > 0) {
-                    holder.video.seekTo((holder.video.duration.toLong() * progress / seekBar.max).toInt())
+                if (fromUser && videoDuration(holder) > 0) {
+                    seekVideo(holder, (videoDuration(holder).toLong() * progress / seekBar.max).toInt())
                     updateControlPosition(holder)
                 }
             }
@@ -750,7 +794,7 @@ class PageAdapter(
         val update = object : Runnable {
             override fun run() {
                 if (holder.bindingAdapterPosition != position || position != activePage ||
-                    holder.video.visibility != View.VISIBLE
+                    (holder.video.visibility != View.VISIBLE && holder.pawchivePlayerView?.visibility != View.VISIBLE)
                 ) return
                 updateControlPosition(holder)
                 holder.root.postDelayed(this, 500L)
@@ -761,8 +805,8 @@ class PageAdapter(
     }
 
     private fun updateControlPosition(holder: VH) {
-        val duration = holder.video.duration
-        val current = holder.video.currentPosition.coerceAtLeast(0)
+        val duration = videoDuration(holder)
+        val current = currentVideoPosition(holder).coerceAtLeast(0)
         if (duration > 0 && !holder.seekBar.isPressed) {
             holder.seekBar.progress = (current.toLong() * holder.seekBar.max / duration).toInt()
         }
@@ -773,6 +817,113 @@ class PageAdapter(
         val totalSeconds = milliseconds / 1000
         return "${totalSeconds / 60}:${(totalSeconds % 60).toString().padStart(2, '0')}"
     }
+
+    private fun videoDuration(holder: VH): Int =
+        holder.exoPlayer?.duration?.takeIf { it > 0L && it <= Int.MAX_VALUE }?.toInt()
+            ?: holder.video.duration.coerceAtLeast(0)
+
+    private fun currentVideoPosition(holder: VH): Int =
+        holder.exoPlayer?.currentPosition?.coerceIn(0L, Int.MAX_VALUE.toLong())?.toInt()
+            ?: holder.video.currentPosition.coerceAtLeast(0)
+
+    private fun seekVideo(holder: VH, position: Int) {
+        holder.exoPlayer?.seekTo(position.toLong()) ?: holder.video.seekTo(position)
+    }
+
+    private fun releasePawchivePlayer(holder: VH) {
+        holder.exoPlayer?.release()
+        holder.exoPlayer = null
+        holder.pawchiveVideoTrackUnavailable = false
+        holder.pawchivePlayerView?.player = null
+        holder.pawchivePlayerView?.visibility = View.GONE
+    }
+
+    private fun loadPawchiveVideo(holder: VH, position: Int, url: String) {
+        releasePawchivePlayer(holder)
+        holder.video.stopPlayback()
+        holder.video.setOnPreparedListener(null)
+        holder.video.setOnErrorListener(null)
+        holder.video.visibility = View.GONE
+        setVideoPageLayout(holder, true)
+        holder.image.load(null)
+        holder.image.visibility = View.GONE
+        holder.videoControlsButton.visibility = View.GONE
+        holder.videoControlBar.visibility = View.VISIBLE
+        holder.fullScreenButton.visibility = View.VISIBLE
+        holder.fullScreenButton.text = "FULL SCREEN"
+        holder.fullScreenButton.contentDescription = "Enter full screen video"
+        holder.fullScreenButton.setOnClickListener { toggleFullScreen(holder) }
+        holder.pawchivePlayerView?.visibility = View.VISIBLE
+        holder.pawchivePlayerView?.setOnClickListener {
+            holder.videoControlBar.visibility =
+                if (holder.videoControlBar.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        }
+        holder.playbackSpeed = 1f
+        holder.pawchiveVideoTrackUnavailable = false
+        holder.speedButton.text = "1x"
+        holder.playPauseButton.text = "Pause"
+        holder.playPauseButton.isEnabled = true
+        holder.playPauseButton.contentDescription = "Pause video"
+        configureVideoControls(holder)
+
+        val context = holder.root.context
+        val dataSource = DefaultDataSource.Factory(
+            context,
+            OkHttpDataSource.Factory(context.app.network.client).setDefaultRequestProperties(headers)
+        )
+        val player = ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource))
+            .build()
+        holder.exoPlayer = player
+        holder.pawchivePlayerView?.player = player
+        player.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (holder.bindingAdapterPosition != position || position != activePage) return
+                when (playbackState) {
+                    Player.STATE_BUFFERING -> holder.progress.visibility = View.VISIBLE
+                    Player.STATE_READY -> {
+                        holder.progress.visibility = View.GONE
+                        holder.root.minimumHeight = 0
+                        if (!hasSupportedVideoTrack(player)) {
+                            holder.pawchiveVideoTrackUnavailable = true
+                            player.pause()
+                            holder.playPauseButton.text = "Audio only"
+                            holder.playPauseButton.contentDescription = "No supported video track"
+                            holder.playPauseButton.isEnabled = false
+                            holder.error.text = "This Pawchive file has no supported video track."
+                            holder.error.visibility = View.VISIBLE
+                        }
+                        updateControlPosition(holder)
+                        startControlUpdates(holder, position)
+                    }
+                    Player.STATE_ENDED -> holder.playPauseButton.text = "Replay"
+                }
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (holder.bindingAdapterPosition != position) return
+                if (holder.pawchiveVideoTrackUnavailable) return
+                holder.playPauseButton.text = if (isPlaying) "Pause" else "Play"
+                holder.playPauseButton.contentDescription = if (isPlaying) "Pause video" else "Play video"
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (holder.bindingAdapterPosition != position) return
+                holder.progress.visibility = View.GONE
+                holder.error.text = "Video failed to load: ${error.errorCodeName}\nTap to retry"
+                holder.error.visibility = View.VISIBLE
+                holder.error.setOnClickListener { load(holder, position) }
+            }
+        })
+        player.setMediaItem(MediaItem.fromUri(url))
+        player.prepare()
+        player.playWhenReady = true
+    }
+
+    private fun hasSupportedVideoTrack(player: ExoPlayer): Boolean =
+        hasPlayableVideoTrack(player.currentTracks.groups.flatMap { group ->
+            (0 until group.length).map { index -> group.type to group.isTrackSupported(index) }
+        })
 
     private fun stopControlUpdates(holder: VH) {
         holder.controlUpdate?.let(holder.root::removeCallbacks)
@@ -840,6 +991,7 @@ class PageAdapter(
         holder.image.onZoomChanged = null
         holder.image.setImageDrawable(null)
         holder.video.stopPlayback()
+        releasePawchivePlayer(holder)
         holder.video.setOnPreparedListener(null)
         holder.video.setOnErrorListener(null)
         holder.video.setOnInfoListener(null)
