@@ -393,6 +393,7 @@ class ShareLibraryActivity : ThemedAppCompatActivity() {
 
     private fun launchQrScanner() {
         val integrator = IntentIntegrator(this)
+            .setCaptureActivity(QrCaptureActivity::class.java)
             .setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
             .setPrompt("Scan an Imperial Reader share QR code")
             .setBeepEnabled(false)

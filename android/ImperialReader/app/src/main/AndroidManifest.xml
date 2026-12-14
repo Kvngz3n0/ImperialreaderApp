@@ -47,6 +47,12 @@
         <activity android:name=".ui.more.DownloadQueueActivity" android:exported="false"/>
         <activity android:name=".ui.more.ReadingMonitorActivity" android:exported="false"/>
         <activity android:name=".ui.sharing.ShareLibraryActivity" android:exported="false"/>
+        <activity
+            android:name=".ui.sharing.QrCaptureActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="false"
+            android:screenOrientation="unspecified"
+            android:theme="@style/zxing_CaptureTheme"/>
         <activity android:name=".ui.theme.ThemeEditorActivity" android:exported="false"/>
         <activity android:name=".ui.security.AppLockActivity" android:exported="false"/>
         <activity android:name=".ui.webview.WebViewActivity" android:exported="false"/>
