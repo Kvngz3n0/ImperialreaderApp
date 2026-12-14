@@ -22,8 +22,8 @@ data class ImportedShareArchive(
 }
 
 object ShareArchive {
-    const val MAX_ARCHIVE_BYTES = 512L * 1024 * 1024
-    const val MAX_MEDIA_FILE_BYTES = 256L * 1024 * 1024
+    const val MAX_ARCHIVE_BYTES = Long.MAX_VALUE
+    const val MAX_MEDIA_FILE_BYTES = Long.MAX_VALUE
     private const val MANIFEST = "manifest.json"
     const val MAX_MEDIA_FILES = 20_000
     private const val MAX_ARCHIVE_ENTRIES = MAX_MEDIA_FILES + 1
@@ -34,24 +34,15 @@ object ShareArchive {
         if (metadataByPath.size != bundle.media.size || metadataByPath.keys != mediaFiles.keys) {
             throw IOException("Share package media manifest does not match its files")
         }
-        var total = 0L
         bundle.media.forEach { media ->
             validateMediaPath(media.path)
             val file = mediaFiles[media.path] ?: throw IOException("Missing media file")
-            if (!file.isFile || file.length() != media.size || file.length() > MAX_MEDIA_FILE_BYTES) {
+            if (!file.isFile || file.length() != media.size) {
                 throw IOException("Invalid media file size")
             }
             if (!constantTimeEquals(hash(file), media.sha256)) throw IOException("Media integrity check failed")
-            total += file.length()
-            if (total > MAX_ARCHIVE_BYTES) throw IOException("Share package exceeds the size limit")
         }
         val manifest = SharePayloadCodec.toJson(bundle)
-        if (manifest.size > SharePayloadCodec.MAX_UNCOMPRESSED_BYTES) {
-            throw IOException("Share manifest exceeds the size limit")
-        }
-        if (total + manifest.size > MAX_ARCHIVE_BYTES) {
-            throw IOException("Share package exceeds the size limit")
-        }
         output.parentFile?.mkdirs()
         ZipOutputStream(FileOutputStream(output)).use { zip ->
             zip.putNextEntry(ZipEntry(MANIFEST))
@@ -65,22 +56,17 @@ object ShareArchive {
                 zip.closeEntry()
             }
         }
-        if (output.length() > MAX_ARCHIVE_BYTES) {
-            output.delete()
-            throw IOException("Share package exceeds the size limit")
-        }
     }
 
     fun read(input: File, scratchDir: File): ImportedShareArchive {
-        if (!input.isFile || input.length() <= 0L || input.length() > MAX_ARCHIVE_BYTES) {
-            throw IOException("Invalid or oversized share package")
+        if (!input.isFile || input.length() <= 0L) {
+            throw IOException("Invalid share package")
         }
         scratchDir.mkdirs()
         val extracted = linkedMapOf<String, File>()
         val scratchFiles = mutableListOf<File>()
         var bundle: ShareBundle? = null
         var mediaByPath: Map<String, SharedMedia> = emptyMap()
-        var totalExpanded = 0L
         var count = 0
         try {
             ZipInputStream(FileInputStream(input)).use { zip ->
@@ -93,7 +79,6 @@ object ShareArchive {
                     if (entry.name == MANIFEST) {
                         if (bundle != null) throw IOException("Share package contains duplicate manifests")
                         val bytes = zip.readBounded(SharePayloadCodec.MAX_UNCOMPRESSED_BYTES.toLong())
-                        totalExpanded += bytes.size
                         val parsed = SharePayloadCodec.fromJson(bytes)
                         bundle = parsed
                         mediaByPath = parsed.media.associateBy { it.path }
@@ -103,10 +88,7 @@ object ShareArchive {
                         val metadata = mediaByPath[entry.name]
                             ?: throw IOException("Share package contains an unlisted file")
                         if (entry.name in extracted) throw IOException("Share package contains duplicate files")
-                        if (metadata.size !in 0..MAX_MEDIA_FILE_BYTES) throw IOException("Invalid media file size")
-                        if (metadata.size > MAX_ARCHIVE_BYTES - totalExpanded) {
-                            throw IOException("Expanded share package exceeds the size limit")
-                        }
+                        if (metadata.size < 0L) throw IOException("Invalid media file size")
                         val target = File.createTempFile("share-media-", ".part", scratchDir)
                         scratchFiles += target
                         val copied = FileOutputStream(target).use { output ->
@@ -115,8 +97,6 @@ object ShareArchive {
                         if (copied != metadata.size || !constantTimeEquals(hash(target), metadata.sha256)) {
                             throw IOException("Share package media is incomplete or corrupted")
                         }
-                        totalExpanded += copied
-                        if (totalExpanded > MAX_ARCHIVE_BYTES) throw IOException("Expanded share package exceeds the size limit")
                         extracted[entry.name] = target
                     }
                     zip.closeEntry()

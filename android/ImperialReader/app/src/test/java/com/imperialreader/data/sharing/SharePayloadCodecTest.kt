@@ -5,11 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.security.MessageDigest
-import java.util.Base64
-import java.util.zip.GZIPOutputStream
 import kotlin.random.Random
 
 class SharePayloadCodecTest {
@@ -91,6 +87,19 @@ class SharePayloadCodecTest {
     }
 
     @Test
+    fun acceptsEntryMetadataAbovePreviousUncompressedLimit() {
+        val largeDescription = "a".repeat(17 * 1024 * 1024)
+        val original = ShareBundle(
+            entries = listOf(entry(1).copy(description = largeDescription))
+        )
+
+        val codes = SharePayloadCodec.encodeManualCodes(original)
+        val decoded = SharePayloadCodec.decodeManualCodes(codes.joinToString("\n"))
+
+        assertEquals(17 * 1024 * 1024, decoded.entries.single().description?.length)
+    }
+
+    @Test
     fun rejectsCorruptedCodesOversizedAndUnsupportedSettings() {
         val code = SharePayloadCodec.encodeManualCodes(ShareBundle(entries = listOf(entry(1)))).single()
         val checksumStart = "IRLIB1:".length
@@ -100,9 +109,7 @@ class SharePayloadCodecTest {
             if (code[checksumStart] == 'a') "b" else "a"
         )
         assertThrows(IOException::class.java) { SharePayloadCodec.decodeManualCodes(corrupted) }
-        assertThrows(IOException::class.java) {
-            SharePayloadCodec.decodeManualCodes("x".repeat(SharePayloadCodec.MAX_COMPRESSED_CODE_BYTES * 2 + 1))
-        }
+        assertTrue(SharePayloadCodec.isQrSized("x".repeat(2_600)))
         assertFalse(SharePayloadCodec.isQrSized("x".repeat(SharePayloadCodec.MAX_QR_CODE_CHARS + 1)))
         assertThrows(IOException::class.java) {
             SharePayloadCodec.toJson(
@@ -128,16 +135,6 @@ class SharePayloadCodecTest {
             )
         }
 
-        val expanded = ByteArray(SharePayloadCodec.MAX_UNCOMPRESSED_BYTES + 1) { 'x'.code.toByte() }
-        val compressed = ByteArrayOutputStream().use { output ->
-            GZIPOutputStream(output).use { it.write(expanded) }
-            output.toByteArray()
-        }
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(compressed)
-            .joinToString("") { "%02x".format(it) }
-        val bombCode = "IRLIB1:$digest:${Base64.getUrlEncoder().withoutPadding().encodeToString(compressed)}"
-        assertThrows(IOException::class.java) { SharePayloadCodec.decodeManualCodes(bombCode) }
     }
 
     @Test

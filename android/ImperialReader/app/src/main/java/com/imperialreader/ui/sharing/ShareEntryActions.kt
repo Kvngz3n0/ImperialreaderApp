@@ -39,8 +39,6 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 object ShareEntryActions {
-    private const val MAX_SYSTEM_SHARE_CHARS = 48_000
-
     fun showForTag(
         activity: AppCompatActivity,
         tag: Any?,
@@ -142,10 +140,6 @@ object ShareEntryActions {
                 entry.sourceName?.takeIf(String::isNotBlank)?.let { append("\nSource: ").append(it) }
                 append("\nType: ").append(entry.contentType)
             }
-        }
-        if (text.length > MAX_SYSTEM_SHARE_CHARS) {
-            activity.toast("Selection is too large for the Android share sheet; export a package instead")
-            return
         }
         shareText(activity, text, title)
     }

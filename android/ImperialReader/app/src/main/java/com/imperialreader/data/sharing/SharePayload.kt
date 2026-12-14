@@ -1,5 +1,7 @@
 package com.imperialreader.data.sharing
 
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -78,11 +80,11 @@ object SharePayloadCodec {
     const val FORMAT_VERSION = 1
     const val MAX_ENTRIES = 10_000
     const val MAX_CHAPTERS = 200_000
-    const val MAX_UNCOMPRESSED_BYTES = 16 * 1024 * 1024
-    const val MAX_COMPRESSED_CODE_BYTES = 2 * 1024 * 1024
+    const val MAX_UNCOMPRESSED_BYTES = Int.MAX_VALUE
+    const val MAX_COMPRESSED_CODE_BYTES = Int.MAX_VALUE
     const val MAX_MANUAL_PARTS = 1_000
     const val MANUAL_PART_CHARS = 1_400
-    const val MAX_QR_CODE_CHARS = 2_500
+    const val MAX_QR_CODE_CHARS = 2_953
 
     private const val SINGLE_PREFIX = "IRLIB1:"
     private const val PART_PREFIX = "IRLIB1/PART:"
@@ -234,9 +236,6 @@ object SharePayloadCodec {
             throw IOException("Downloaded content requires a portable package or local transfer")
         }
         val compressed = gzip(toJson(bundle))
-        if (compressed.size > MAX_COMPRESSED_CODE_BYTES) {
-            throw IOException("This selection is too large for sharing codes; use a package or local transfer")
-        }
         val encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(compressed)
         val checksum = sha256(compressed)
         if (encoded.length <= MANUAL_PART_CHARS) return listOf("$SINGLE_PREFIX$checksum:$encoded")
@@ -250,7 +249,6 @@ object SharePayloadCodec {
     }
 
     fun decodeManualCodes(input: String): ShareBundle {
-        if (input.length > MAX_COMPRESSED_CODE_BYTES * 2) throw IOException("Share code exceeds the size limit")
         val lines = mutableListOf<String>()
         input.lineSequence().forEach { raw ->
             val line = raw.trim()
@@ -302,7 +300,11 @@ object SharePayloadCodec {
         return fromJson(gunzipBounded(compressed))
     }
 
-    fun isQrSized(code: String): Boolean = code.length <= MAX_QR_CODE_CHARS
+    fun isQrSized(code: String): Boolean = try {
+        QRCodeWriter().encode(code, BarcodeFormat.QR_CODE, 720, 720).width > 0
+    } catch (_: Exception) {
+        false
+    }
 
     private fun JSONObject.toSharedEntry(): SharedEntry {
         val rawChapters = optJSONArray("chapters") ?: JSONArray()
@@ -379,20 +381,13 @@ object SharePayloadCodec {
         if (bundle.formatVersion != FORMAT_VERSION) throw IOException("Unsupported share format version")
         if (bundle.entries.size > MAX_ENTRIES) throw IOException("Share contains too many entries")
         if (bundle.entries.any {
-                it.sourceId.isBlank() || it.sourceId.length > 200 ||
-                    it.url.isBlank() || it.url.length > 8_192 ||
-                    it.title.isBlank() || it.title.length > 4_096 ||
-                    it.providerId.length > 8_192 ||
-                    it.contentType.length > 80 ||
-                    listOfNotNull(it.sourceName, it.author, it.artist, it.description, it.genre, it.coverUrl, it.categoryName)
-                        .any { value -> value.length > 32_768 } ||
+                it.sourceId.isBlank() || it.url.isBlank() || it.title.isBlank() ||
                     it.chapters.size > MAX_CHAPTERS
             }
         ) throw IOException("Share data contains invalid entry metadata")
         if (bundle.entries.any { entry ->
                 entry.chapters.any { chapter ->
-                    chapter.url.isBlank() || chapter.url.length > 8_192 ||
-                        chapter.name.length > 4_096 || chapter.lastPageRead < 0 ||
+                    chapter.url.isBlank() || chapter.lastPageRead < 0 ||
                         chapter.downloadedFiles.size > 10_000 ||
                         chapter.downloadedFiles.any { path -> !isSafeMediaPath(path) }
                 }
@@ -400,15 +395,13 @@ object SharePayloadCodec {
         ) throw IOException("Share data contains invalid chapter metadata")
         val totalChapters = bundle.entries.sumOf { it.chapters.size.toLong() }
         if (totalChapters > MAX_CHAPTERS) throw IOException("Share contains too many chapters")
-        if (bundle.categories.size > 10_000 || bundle.categories.any {
-                it.name.isBlank() || it.name.length > 200 || it.nameFont.length > 80
-            }
+        if (bundle.categories.size > 10_000 || bundle.categories.any { it.name.isBlank() }
         ) throw IOException("Share contains invalid categories")
         if (bundle.media.size > ShareArchive.MAX_MEDIA_FILES) {
             throw IOException("Share contains too many media records")
         }
         if (bundle.media.any {
-                !isSafeMediaPath(it.path) || it.entryId.length > 8_393 || it.chapterUrl.length > 8_192 ||
+                !isSafeMediaPath(it.path) || it.entryId.isBlank() || it.chapterUrl.isBlank() ||
                     it.size !in 0L..ShareArchive.MAX_MEDIA_FILE_BYTES ||
                     !Regex("[a-f0-9]{64}").matches(it.sha256)
             }
@@ -439,8 +432,10 @@ object SharePayloadCodec {
             path.split('/').any { it.isBlank() || it == "." || it == ".." } ||
             path.any { it.code < 0x20 }
         ) return false
-        val filename = path.substringAfterLast('/').substringAfter('_', "")
-        return filename.isNotBlank() && filename != "." && filename != ".."
+        val filename = path.substringAfterLast('/')
+        val indexedFilename = filename.substringAfter('_', "")
+        return filename.isNotBlank() && filename != "." && filename != ".." &&
+            indexedFilename != "." && indexedFilename != ".."
     }
 
     private fun gzip(bytes: ByteArray): ByteArray = ByteArrayOutputStream().use { output ->

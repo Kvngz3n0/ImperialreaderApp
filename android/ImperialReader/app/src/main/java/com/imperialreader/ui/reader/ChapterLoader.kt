@@ -34,6 +34,14 @@ sealed class LoadedChapter {
 object ChapterLoader {
 
     suspend fun load(ctx: Context, manga: MangaEntity, chapter: ChapterEntity): LoadedChapter =
+        loadFromStorageRoot(ctx, manga, chapter, null)
+
+    internal suspend fun loadFromStorageRoot(
+        ctx: Context,
+        manga: MangaEntity,
+        chapter: ChapterEntity,
+        storageRoot: DocumentFile?
+    ): LoadedChapter =
         withContext(Dispatchers.IO) {
             if (BookSources.get(manga.source)?.isWebNovel == true) {
                 val downloaded = if (chapter.downloaded) NovelChapterEpub.downloadedFile(ctx, manga, chapter) else null
@@ -41,10 +49,14 @@ object ChapterLoader {
                     ?: NovelChapterEpub.onlineUri(ctx, manga, chapter)
                 return@withContext LoadedChapter.Epub(uri)
             }
-            if (manga.source == LOCAL_SOURCE_ID) return@withContext loadLocal(ctx, manga, chapter)
+            if (manga.source == LOCAL_SOURCE_ID) return@withContext loadLocal(ctx, manga, chapter, storageRoot)
 
             if (chapter.downloaded) {
-                val files = ctx.app.storage.downloadedPages(manga, chapter)
+                val files = if (storageRoot == null) {
+                    ctx.app.storage.downloadedPages(manga, chapter)
+                } else {
+                    ctx.app.storage.downloadedPages(storageRoot, manga, chapter)
+                }
                 if (files.isNotEmpty()) {
                     val pages = files.map { file ->
                         if (LocalArtworkPreview.supports(file.name)) {
@@ -74,19 +86,25 @@ object ChapterLoader {
             LoadedChapter.Images(pages, loaded.headers, loaded.audioUrl)
         }
 
-    private fun loadLocal(ctx: Context, manga: MangaEntity, chapter: ChapterEntity): LoadedChapter {
-        val doc = ctx.app.storage.localChapterFile(manga, chapter)
+    private fun loadLocal(
+        ctx: Context,
+        manga: MangaEntity,
+        chapter: ChapterEntity,
+        storageRoot: DocumentFile?
+    ): LoadedChapter {
+        val doc = if (storageRoot == null) {
+            ctx.app.storage.localChapterFile(manga, chapter)
+        } else {
+            ctx.app.storage.localChapterFile(storageRoot, manga, chapter)
+        }
             ?: throw IOException("File not found in the local/ folder. Rescan from More → Scan local library.")
         val name = doc.name.orEmpty().lowercase()
         return when {
             doc.isDirectory -> {
-                val files = doc.listFiles().filter {
-                    !it.isDirectory && (isImageName(it.name) || LocalArtworkPreview.supports(it.name))
-                }
-                    .sortedWith(compareBy(NaturalOrder) { it.name ?: "" })
+                val files = localImageFiles(doc)
                 if (files.isEmpty()) throw IOException("No images in this folder")
                 LoadedChapter.Images(
-                    files.map { file ->
+                    files.map { (_, file) ->
                         if (LocalArtworkPreview.supports(file.name)) {
                             LocalArtworkPreview.readerPage(ctx, file)
                         } else {
@@ -107,6 +125,19 @@ object ChapterLoader {
             }
         }
     }
+
+    private fun localImageFiles(directory: DocumentFile, parentPath: String = ""): List<Pair<String, DocumentFile>> =
+        directory.listFiles().flatMap { file ->
+            val name = file.name ?: return@flatMap emptyList()
+            val path = if (parentPath.isBlank()) name else "$parentPath/$name"
+            if (file.isDirectory) {
+                localImageFiles(file, path)
+            } else if (isImageName(name) || LocalArtworkPreview.supports(name)) {
+                listOf(path to file)
+            } else {
+                emptyList()
+            }
+        }.sortedWith(compareBy(NaturalOrder) { it.first })
 
     /** Extracts all images to the cache (flattened + naturally sorted) and returns file:// URIs. CBZ/ZIP/CBR/RAR. */
     private fun extractArchive(ctx: Context, doc: DocumentFile): List<String> {

@@ -513,12 +513,9 @@ class ShareLibraryActivity : ThemedAppCompatActivity() {
                     file.parentFile?.mkdirs()
                     file.outputStream().use { out ->
                         val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                        var total = 0L
                         while (true) {
                             val count = source.read(buffer)
                             if (count < 0) break
-                            total += count
-                            if (total > ShareArchive.MAX_ARCHIVE_BYTES) throw IllegalStateException("Package exceeds the size limit")
                             out.write(buffer, 0, count)
                         }
                     }
@@ -557,6 +554,9 @@ class ShareLibraryActivity : ThemedAppCompatActivity() {
             append("\nReading progress records: $progressCount")
             append("\nBookmarks: $bookmarkCount\nHistory records: $historyCount")
             append("\nDownloaded files: ${if (mediaAvailable) bundle.media.size else "not included"}")
+            if (mediaAvailable) {
+                append("\nDestination: ${app.storage.displayPath()} (downloads/; local entries use local/)")
+            }
             append("\nSettings and themes: ${if (bundle.settings == null) "not included" else "available (opt-in)"}")
         }
         val importEntries = CheckBox(this).apply { text = "Import entries"; isChecked = true }
@@ -566,8 +566,8 @@ class ShareLibraryActivity : ThemedAppCompatActivity() {
         val importCategories = CheckBox(this).apply { text = "Import categories"; isChecked = true }
         val importSettings = CheckBox(this).apply { text = "Apply settings and theme (explicit opt-in)" }
         val importDownloads = CheckBox(this).apply {
-            text = "Import downloaded files (${bundle.media.size})"
-            isChecked = false
+            text = "Save downloaded files to the configured ImperialReader storage folder (${bundle.media.size})"
+            isChecked = mediaAvailable
             isEnabled = mediaAvailable
         }
         val content = LinearLayout(this).apply {
@@ -619,7 +619,10 @@ class ShareLibraryActivity : ThemedAppCompatActivity() {
                                 )
                                 archive?.close()
                                 dialog.dismiss()
-                                toast("Imported ${result.added}, merged ${result.merged}, skipped ${result.skipped}")
+                                toast(
+                                    "Imported ${result.added}, merged ${result.merged}, skipped ${result.skipped}; " +
+                                        "restored ${result.downloadedChapters} downloaded chapters"
+                                )
                                 if (result.downloadWarnings.isNotEmpty()) {
                                     MaterialAlertDialogBuilder(this@ShareLibraryActivity)
                                         .setTitle("Some downloads were not restored")

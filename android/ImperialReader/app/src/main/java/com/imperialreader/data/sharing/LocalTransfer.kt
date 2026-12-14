@@ -121,9 +121,9 @@ class LocalTransferSession private constructor(
             archive: File,
             onProgress: (Long, Long) -> Unit = { _, _ -> }
         ): LocalTransferSession = withContext(Dispatchers.IO) {
-            if (!archive.isFile || archive.length() <= 0L ||
-                archive.length() > ShareArchive.MAX_ARCHIVE_BYTES
-            ) throw IOException("Invalid or oversized share package")
+            if (!archive.isFile || archive.length() <= 0L) {
+                throw IOException("Invalid share package")
+            }
             val host = localIpv4Address()
             val server = ServerSocket(0, 5, InetAddress.getByName(host))
             server.soTimeout = SESSION_LIFETIME_MS.toInt()
@@ -224,9 +224,7 @@ object LocalTransferClient {
                     val status = response.readUnsignedByte()
                     if (status != STATUS_OK) throw IOException("Transfer authentication failed or session expired")
                     val totalLength = response.readLong()
-                    if (totalLength !in 1L..ShareArchive.MAX_ARCHIVE_BYTES) {
-                        throw IOException("Transfer package exceeds the size limit")
-                    }
+                    if (totalLength <= 0L) throw IOException("Transfer package is empty")
                     val key = encryptionKey(descriptor.token, descriptor.sessionId, nonce)
                     output.parentFile?.mkdirs()
                     FileOutputStream(output).use { fileOutput ->
@@ -342,7 +340,7 @@ private fun serveOne(
         return false
     }
     val totalLength = archive.length()
-    if (totalLength !in 1L..ShareArchive.MAX_ARCHIVE_BYTES) {
+    if (totalLength <= 0L) {
         output.writeByte(STATUS_REJECTED)
         output.flush()
         return false

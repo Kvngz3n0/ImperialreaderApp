@@ -14,6 +14,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 object SharePackageManager {
+    private data class PackagedDocument(val document: DocumentFile, val relativePath: String)
+
     suspend fun create(
         context: Context,
         bundle: ShareBundle,
@@ -23,7 +25,6 @@ object SharePackageManager {
         if (!workDir.mkdirs() && !workDir.isDirectory) throw IOException("Could not prepare the share package")
         val staged = linkedMapOf<String, File>()
         val mediaMetadata = mutableListOf<SharedMedia>()
-        var total = 0L
         try {
             val entries = if (includeDownloadedContent) {
                 bundle.entries.map { entry ->
@@ -41,21 +42,25 @@ object SharePackageManager {
                         val documents = when {
                             localDocument != null && localDirectory ->
                                 collectDocuments(localDocument)
-                            localDocument != null -> listOf(localDocument)
-                            manga != null && row?.downloaded == true ->
-                                context.app.storage.downloadedPages(manga, row)
+                            localDocument != null ->
+                                listOf(PackagedDocument(localDocument, localDocument.name.orEmpty()))
+                            manga?.source == LOCAL_SOURCE_ID && row != null ->
+                                throw IOException("Local chapter \"${row.name}\" could not be found in local/")
+                            manga != null && row?.downloaded == true -> {
+                                val pages = context.app.storage.downloadedPages(manga, row)
+                                if (pages.isEmpty()) throw IOException("Downloaded chapter \"${row.name}\" has no files in the configured downloads folder")
+                                pages.map { PackagedDocument(it, it.name.orEmpty()) }
+                            }
                             else -> emptyList()
                         }
                         val paths = documents.mapIndexed { index, document ->
-                            val name = safeFileName(document.name ?: "page-$index")
-                            val path = "media/${shortHash(entry.stableId)}/${shortHash(chapter.url)}/${index}_$name"
+                            val relativePath = document.relativePath
+                                .split('/')
+                                .joinToString("/") { segment -> safeFileName(segment) }
+                            val indexedPath = if (localDirectory) "$index/$relativePath" else "${index}_${safeFileName(relativePath)}"
+                            val path = "media/${shortHash(entry.stableId)}/${shortHash(chapter.url)}/$indexedPath"
                             val file = File(workDir, "stage-${staged.size}.part")
-                            val size = copyDocument(context, document, file, ShareArchive.MAX_MEDIA_FILE_BYTES)
-                            total += size
-                            if (total > ShareArchive.MAX_ARCHIVE_BYTES) {
-                                file.delete()
-                                throw IOException("Downloaded content exceeds the package size limit")
-                            }
+                            val size = copyDocument(context, document.document, file)
                             val checksum = hash(file)
                             staged[path] = file
                             mediaMetadata += SharedMedia(
@@ -97,7 +102,7 @@ object SharePackageManager {
     fun read(file: File, scratchDir: File): ImportedShareArchive =
         ShareArchive.read(file, scratchDir)
 
-    private fun copyDocument(context: Context, document: DocumentFile, target: File, maxBytes: Long): Long {
+    private fun copyDocument(context: Context, document: DocumentFile, target: File): Long {
         val input = context.contentResolver.openInputStream(document.uri)
             ?: throw IOException("Could not read downloaded file")
         var total = 0L
@@ -108,7 +113,6 @@ object SharePackageManager {
                     val count = source.read(buffer)
                     if (count < 0) break
                     total += count
-                    if (total > maxBytes) throw IOException("Downloaded file exceeds the size limit")
                     output.write(buffer, 0, count)
                 }
             }
@@ -116,24 +120,29 @@ object SharePackageManager {
         return total
     }
 
-    private fun safeFileName(raw: String): String =
-        raw.substringAfterLast('/').substringAfterLast('\\')
-            .replace(Regex("""[^A-Za-z0-9._-]"""), "_")
-            .take(100)
-            .ifBlank { "file.bin" }
+    private fun safeFileName(raw: String): String {
+        if (raw.isBlank() || raw == "." || raw == ".." ||
+            raw.contains('/') || raw.contains('\\') || raw.any { it.code < 0x20 }
+        ) throw IOException("Downloaded content contains an unsafe filename")
+        return raw
+    }
 
     private fun collectDocuments(
         directory: DocumentFile,
         depth: Int = 0,
-        maximum: Int = 10_000
-    ): List<DocumentFile> {
+        maximum: Int = 10_000,
+        parentPath: String = ""
+    ): List<PackagedDocument> {
         if (depth > 10) throw IOException("Local content folder is nested too deeply")
-        val result = mutableListOf<DocumentFile>()
+        val result = mutableListOf<PackagedDocument>()
         directory.listFiles().filterNot { it.name.orEmpty().startsWith(".") }.forEach { child ->
+            val name = child.name?.takeIf(String::isNotBlank)
+                ?: throw IOException("Local content contains an unnamed file")
+            val relativePath = if (parentPath.isBlank()) name else "$parentPath/$name"
             if (child.isDirectory) {
-                result += collectDocuments(child, depth + 1, maximum - result.size)
+                result += collectDocuments(child, depth + 1, maximum - result.size, relativePath)
             } else {
-                result += child
+                result += PackagedDocument(child, relativePath)
             }
             if (result.size > maximum) throw IOException("Local content contains too many files")
         }

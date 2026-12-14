@@ -22,11 +22,45 @@ import java.net.Socket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.UUID
+import java.util.Random
+import java.io.RandomAccessFile
+import java.io.FileInputStream
+import java.security.MessageDigest
 import kotlin.concurrent.thread
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 class LocalTransferTest {
+    @Test
+    fun transfersFileAbovePreviousMediaLimitWithChecksumIntegrity() = runBlocking {
+        val directory = createTempDir(prefix = "local-transfer-large-test")
+        val source = File(directory, "large.bin")
+        val size = 257L * 1024 * 1024
+        val random = Random(123456)
+        val pattern = ByteArray(64 * 1024) { (random.nextInt(256)).toByte() }
+        RandomAccessFile(source, "rw").use { file ->
+            file.setLength(size)
+            var offset = 0L
+            file.seek(offset)
+            while (offset < size) {
+                val count = minOf(pattern.size.toLong(), size - offset).toInt()
+                file.write(pattern, 0, count)
+                offset += count
+            }
+        }
+        val expectedDigest = digestFile(source)
+        val received = File(directory, "received.bin")
+        val session = LocalTransferSession.start(source)
+        try {
+            LocalTransferClient.receive(session.descriptor, received)
+            assertEquals(size, received.length())
+            assertEquals(expectedDigest, digestFile(received))
+        } finally {
+            session.close()
+            directory.deleteRecursively()
+        }
+    }
+
     @Test
     fun rejectsReplayedClientNonceAndUsesDistinctChunkNonces() {
         val nonce = ByteArray(16) { it.toByte() }
@@ -271,5 +305,18 @@ class LocalTransferTest {
         socket.soTimeout = 2_000
         socket.getOutputStream().write(request)
         DataInputStream(socket.getInputStream()).readUnsignedByte()
+    }
+
+    private fun digestFile(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 }

@@ -11,6 +11,7 @@ import com.imperialreader.util.app
 import com.imperialreader.util.isReaderPageName
 import com.imperialreader.util.sanitize
 import java.io.File
+import java.io.IOException
 
 /**
  * Handles the user-selected storage folder and the Mihon-style layout inside it:
@@ -30,6 +31,25 @@ class StorageManager(private val ctx: Context) {
         val doc = runCatching { DocumentFile.fromTreeUri(ctx, uri) }.getOrNull() ?: return null
         return doc.takeIf { it.exists() && it.canRead() }
     }
+
+    fun requireConfiguredRoot(): DocumentFile {
+        val uri = prefs.storageUri?.let(Uri::parse)
+            ?: throw IOException("Choose a storage folder in More → Storage folder before importing downloads.")
+        val directory = runCatching { DocumentFile.fromTreeUri(ctx, uri) }.getOrNull()
+            ?: throw IOException("The configured storage folder is unavailable. Re-select it in More → Storage folder.")
+        if (!directory.exists() || !directory.isDirectory || !directory.canRead() || !directory.canWrite()) {
+            throw IOException("The configured storage folder cannot be accessed for reading and writing. Re-select it in More → Storage folder.")
+        }
+        return directory
+    }
+
+    fun requireDownloadsDir(root: DocumentFile): DocumentFile =
+        findOrCreateDir(root, "downloads")
+            ?: throw IOException("Could not create downloads/ in the configured storage folder")
+
+    fun requireLocalDir(root: DocumentFile): DocumentFile =
+        findOrCreateDir(root, "local")
+            ?: throw IOException("Could not create local/ in the configured storage folder")
 
     /** Persists permission for the picked tree and creates downloads/, local/ and autobackup/. */
     fun setRoot(uri: Uri): Boolean {
@@ -72,6 +92,8 @@ class StorageManager(private val ctx: Context) {
         return DocumentFile.fromFile(dir)
     }
 
+    fun localDir(root: DocumentFile): DocumentFile = requireLocalDir(root)
+
     fun findOrCreateDir(parent: DocumentFile, name: String): DocumentFile? =
         parent.findFile(name)?.takeIf { it.isDirectory } ?: parent.createDirectory(name)
 
@@ -96,6 +118,22 @@ class StorageManager(private val ctx: Context) {
 
     fun chapterDir(manga: MangaEntity, chapter: ChapterEntity, create: Boolean): DocumentFile? {
         var dir: DocumentFile = downloadsDir()
+        return chapterDir(dir, manga, chapter, create)
+    }
+
+    fun chapterDir(root: DocumentFile, manga: MangaEntity, chapter: ChapterEntity): DocumentFile {
+        val downloads = requireDownloadsDir(root)
+        return chapterDir(downloads, manga, chapter, create = true)
+            ?: throw IOException("Could not create the configured download folder")
+    }
+
+    private fun chapterDir(
+        root: DocumentFile,
+        manga: MangaEntity,
+        chapter: ChapterEntity,
+        create: Boolean
+    ): DocumentFile? {
+        var dir = root
         val parts = listOf(sourceFolderName(manga), manga.title.sanitize(), chapterFolderName(chapter))
         for (part in parts) {
             dir = if (create) findOrCreateDir(dir, part) ?: return null
@@ -111,6 +149,13 @@ class StorageManager(private val ctx: Context) {
             ?.sortedWith(compareBy(NaturalOrder) { it.name ?: "" })
             ?: emptyList()
 
+    fun downloadedPages(root: DocumentFile, manga: MangaEntity, chapter: ChapterEntity): List<DocumentFile> =
+        chapterDir(requireDownloadsDir(root), manga, chapter, create = false)
+            ?.listFiles()
+            ?.filter { !it.isDirectory && isReaderPageName(it.name) }
+            ?.sortedWith(compareBy(NaturalOrder) { it.name ?: "" })
+            ?: emptyList()
+
     fun deleteDownload(manga: MangaEntity, chapter: ChapterEntity): Boolean =
         chapterDir(manga, chapter, create = false)?.delete() ?: false
 
@@ -118,4 +163,7 @@ class StorageManager(private val ctx: Context) {
 
     fun localChapterFile(manga: MangaEntity, chapter: ChapterEntity): DocumentFile? =
         localDir()?.findFile(manga.url)?.findFile(chapter.url)
+
+    fun localChapterFile(root: DocumentFile, manga: MangaEntity, chapter: ChapterEntity): DocumentFile? =
+        localDir(root).findFile(manga.url)?.findFile(chapter.url)
 }

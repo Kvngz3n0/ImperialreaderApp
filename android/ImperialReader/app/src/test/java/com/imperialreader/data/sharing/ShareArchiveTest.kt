@@ -2,6 +2,7 @@ package com.imperialreader.data.sharing
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.io.IOException
@@ -10,6 +11,42 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 class ShareArchiveTest {
+    @Test
+    fun acceptsMediaMetadataAndPackageSizesAbovePreviousLimits() {
+        val entry = entry().copy(
+            chapters = listOf(
+                SharedChapter(
+                    url = "/chapter/large",
+                    name = "Large chapter",
+                    downloadedFiles = listOf("media/large/chapter/0_page.bin")
+                )
+            )
+        )
+        val mediaPath = entry.chapters.single().downloadedFiles.single()
+        val sizes = listOf(
+            257L * 1024 * 1024,
+            513L * 1024 * 1024
+        )
+        sizes.forEach { size ->
+            val bundle = ShareBundle(
+                entries = listOf(entry),
+                media = listOf(
+                    SharedMedia(
+                        path = mediaPath,
+                        entryId = entry.stableId,
+                        chapterUrl = entry.chapters.single().url,
+                        size = size,
+                        sha256 = "00".repeat(32)
+                    )
+                )
+            )
+            val json = SharePayloadCodec.toJson(bundle)
+            assertEquals(bundle, SharePayloadCodec.fromJson(json))
+        }
+        assertTrue(ShareArchive.MAX_MEDIA_FILE_BYTES > 256L * 1024 * 1024)
+        assertTrue(ShareArchive.MAX_ARCHIVE_BYTES > 512L * 1024 * 1024)
+    }
+
     @Test
     fun writesAndReadsMetadataPackage() {
         val directory = createTempDir(prefix = "share-archive-test")

@@ -161,6 +161,14 @@ object ShareRepository {
         bundle: ShareBundle,
         options: ShareImportOptions,
         mediaFiles: Map<String, File> = emptyMap()
+    ): ShareImportResult = importBundleWithRoot(context, bundle, options, mediaFiles, null)
+
+    internal suspend fun importBundleWithRoot(
+        context: Context,
+        bundle: ShareBundle,
+        options: ShareImportOptions,
+        mediaFiles: Map<String, File>,
+        destinationRoot: DocumentFile?
     ): ShareImportResult {
         if (bundle.formatVersion != SharePayloadCodec.FORMAT_VERSION) {
             throw IOException("Unsupported share format version")
@@ -171,6 +179,11 @@ object ShareRepository {
             }
         ) throw IOException("Downloaded content is missing from this share")
         val app = context.app
+        val importRoot = if (options.importDownloadedContent && bundle.media.isNotEmpty()) {
+            destinationRoot ?: app.storage.requireConfiguredRoot()
+        } else {
+            destinationRoot
+        }
         var added = 0
         var merged = 0
         var skipped = 0
@@ -309,13 +322,13 @@ object ShareRepository {
                     val chapter = app.db.chapterDao().getAll(mangaId)
                         .firstOrNull { it.url == chapterData.url }
                         ?: throw IOException("Imported chapter was not saved")
-                    if (chapter.downloaded) return@forEach
                     val directory = if (manga.source == LOCAL_SOURCE_ID) {
                         if (!isSafeLocalName(manga.url) || !isSafeLocalName(chapter.url)) {
                             throw IOException("Unsafe local content path")
                         }
-                        val root = app.storage.localDir() ?: throw IOException("Local storage is unavailable")
-                        val mangaDirectory = app.storage.findOrCreateDir(root, manga.url)
+                        val root = importRoot ?: throw IOException("Configured storage folder is unavailable")
+                        val localDir = app.storage.requireLocalDir(root)
+                        val mangaDirectory = app.storage.findOrCreateDir(localDir, manga.url)
                             ?: throw IOException("Could not create local entry folder")
                         if (chapterData.localDirectory) {
                             app.storage.findOrCreateDir(mangaDirectory, chapter.url)
@@ -327,18 +340,32 @@ object ShareRepository {
                             mangaDirectory
                         }
                     } else {
-                        app.storage.chapterDir(manga, chapter, create = true)
-                            ?: throw IOException("Could not create download folder")
+                        val root = importRoot ?: throw IOException("Configured storage folder is unavailable")
+                        app.storage.chapterDir(root, manga, chapter)
                     }
-                    chapterData.downloadedFiles.forEach { path ->
+                    chapterData.downloadedFiles.forEach pathLoop@{ path ->
                         val file = mediaFiles[path] ?: throw IOException("Package is missing a downloaded file")
                         val metadata = bundle.media.firstOrNull { it.path == path }
                             ?: throw IOException("Package is missing media metadata")
                         if (file.length() != metadata.size || !constantTimeEquals(hash(file), metadata.sha256)) {
                             throw IOException("Downloaded file integrity check failed")
                         }
+                        val relativeLocalPath = if (manga.source == LOCAL_SOURCE_ID && chapterData.localDirectory) {
+                            localMediaRelativePath(path)
+                        } else null
+                        val targetDirectory = if (relativeLocalPath != null) {
+                            val segments = relativeLocalPath.split('/')
+                            segments.dropLast(1).fold(directory) { parent, segment ->
+                                app.storage.findOrCreateDir(parent, segment)
+                                    ?: throw IOException("Could not create local chapter subfolder")
+                            }
+                        } else {
+                            directory
+                        }
                         val name = if (manga.source == LOCAL_SOURCE_ID && !chapterData.localDirectory) {
                             chapter.url
+                        } else if (relativeLocalPath != null) {
+                            relativeLocalPath.substringAfterLast('/')
                         } else {
                             path.substringAfterLast('/').substringAfter('_')
                                 .takeIf { it.isNotBlank() } ?: "download.bin"
@@ -346,8 +373,14 @@ object ShareRepository {
                         if (!isSafeLocalName(name)) {
                             throw IOException("Downloaded content contains an unsafe file name")
                         }
-                        if (directory.findFile(name) != null) {
-                            throw IOException("A downloaded file already exists; existing content was kept")
+                        val existingFile = targetDirectory.findFile(name)
+                        if (existingFile != null) {
+                            if (existingFile.isDirectory ||
+                                !constantTimeEquals(hash(context, existingFile), metadata.sha256)
+                            ) {
+                                throw IOException("A different file already exists at the destination; existing content was kept")
+                            }
+                            return@pathLoop
                         }
                         val mime = when (name.substringAfterLast('.', "").lowercase()) {
                             "jpg", "jpeg" -> "image/jpeg"
@@ -356,7 +389,7 @@ object ShareRepository {
                             "gif" -> "image/gif"
                             else -> "application/octet-stream"
                         }
-                        val destination = directory.createFile(mime, name)
+                        val destination = targetDirectory.createFile(mime, name)
                             ?: throw IOException("Could not create downloaded file")
                         created += destination
                         val output = context.contentResolver.openOutputStream(destination.uri, "w")
@@ -375,6 +408,39 @@ object ShareRepository {
             }
         }
         return ShareImportResult(added, merged, skipped, downloaded, warnings)
+    }
+
+    private fun localMediaRelativePath(path: String): String {
+        val segments = path.split('/')
+        if (segments.size < 4 || segments[0] != "media") {
+            throw IOException("Downloaded local content has an invalid package path")
+        }
+        val indexed = segments[3]
+        val relative = when {
+            segments.size > 4 && indexed.toIntOrNull() != null -> segments.drop(4)
+            indexed.matches(Regex("""\d+_.+""")) ->
+                listOf(indexed.substringAfter('_')) + segments.drop(4)
+            else -> throw IOException("Downloaded local content has an invalid package path")
+        }
+        if (relative.isEmpty() || relative.any { !isSafeLocalName(it) }) {
+            throw IOException("Downloaded local content has an unsafe path")
+        }
+        return relative.joinToString("/")
+    }
+
+    private fun hash(context: Context, file: DocumentFile): String {
+        val input = context.contentResolver.openInputStream(file.uri)
+            ?: throw IOException("Could not verify an existing destination file")
+        val digest = MessageDigest.getInstance("SHA-256")
+        input.use { stream ->
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            while (true) {
+                val count = stream.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun exportSettings(context: Context): SharedSettings {
