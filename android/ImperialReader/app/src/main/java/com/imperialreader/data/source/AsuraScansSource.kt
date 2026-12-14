@@ -1,80 +1,115 @@
 package com.imperialreader.data.source
 
-import com.imperialreader.util.parseChapterNumber
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
 import org.jsoup.Jsoup
-import org.jsoup.nodes.Document
 import java.io.IOException
 import java.net.URI
 
-class AsuraScansSource : HttpSource() {
+open class AsuraScansSource : HttpSource() {
     override val id = "wp_asurascans_com"
     override val name = "AsuraScans"
     override val lang = "en"
     override val baseUrl = "https://asurascans.com"
 
-    override suspend fun getPopular(page: Int): MangasPage =
-        list("$baseUrl/browse/comics?page=${page.coerceAtLeast(1)}", page)
+    override suspend fun getPopular(page: Int): MangasPage = list("popular", page)
 
-    override suspend fun getLatest(page: Int): MangasPage =
-        list("$baseUrl/browse/comics?sort=latest&page=${page.coerceAtLeast(1)}", page)
+    override suspend fun getLatest(page: Int): MangasPage = list("latest", page)
 
-    override suspend fun search(query: String, page: Int): MangasPage =
-        list("$baseUrl/browse/comics?search=${enc(query)}&page=${page.coerceAtLeast(1)}", page)
+    override suspend fun search(query: String, page: Int): MangasPage = list("latest", page, query)
 
-    private suspend fun list(url: String, page: Int): MangasPage {
-        val doc = try {
-            Jsoup.parse(getString(url), url)
-        } catch (e: HttpStatusException) {
-            if (e.code == 404 && page > 1) return MangasPage(emptyList(), false)
-            throw e
-        }
-        val items = doc.select("div.series-card").mapNotNull { card ->
-            val a = card.selectFirst("a[href^='/comics/']:not([href*='/chapter/'])") ?: return@mapNotNull null
-            val title = card.selectFirst("h3")?.text()?.trim()
-                ?.ifBlank { null }
-                ?: a.selectFirst("img")?.attr("alt")?.trim()?.ifBlank { null }
-                ?: return@mapNotNull null
+    private suspend fun list(sort: String, page: Int, query: String = ""): MangasPage {
+        val safePage = page.coerceAtLeast(1)
+        val offset = (safePage - 1L) * PAGE_SIZE
+        if (offset > Int.MAX_VALUE) return MangasPage(emptyList(), false)
+
+        val params = buildList {
+            add("sort=$sort")
+            add("order=desc")
+            add("limit=$PAGE_SIZE")
+            add("offset=$offset")
+            query.trim().takeIf(String::isNotEmpty)?.let { add("search=${enc(it)}") }
+        }.joinToString("&")
+        val response = getJson("$API_BASE_URL/series?$params")
+        val data = response.optJSONArray("data")
+            ?: throw IOException("AsuraScans returned an invalid series list")
+        val total = response.optJSONObject("meta")?.optInt("total", data.length())
+            ?: throw IOException("AsuraScans returned no series count")
+        if (total < 0) throw IOException("AsuraScans returned an invalid series count")
+
+        val mangas = data.mapNotNullItems { item ->
+            val series = item as? JSONObject ?: return@mapNotNullItems null
+            val title = series.text("title") ?: return@mapNotNullItems null
+            val url = series.text("public_url")?.let(::comicUrl) ?: return@mapNotNullItems null
             SManga(
-                url = a.absUrl("href"),
+                url = url,
                 title = title,
-                thumbnailUrl = a.selectFirst("img")?.let(::imageUrl)
+                thumbnailUrl = series.text("cover")?.let(::coverUrl)
             )
         }.distinctBy { it.url }
-        val hasNext = doc.select("a[href*='/browse/comics'][href*='page=']").any { it.absUrl("href") != url } ||
-            items.size >= PAGE_SIZE
-        return MangasPage(items, hasNext && items.isNotEmpty())
+
+        if (data.length() > 0 && mangas.isEmpty()) {
+            throw IOException("AsuraScans returned no usable series")
+        }
+        return MangasPage(mangas, offset + data.length() < total && mangas.isNotEmpty())
     }
 
     override suspend fun getMangaDetails(manga: SManga): SManga {
-        val doc = Jsoup.parse(getString(manga.url), manga.url)
-        manga.title = doc.selectFirst("h1")?.text()?.trim()?.ifBlank { null } ?: manga.title
-        manga.thumbnailUrl = doc.selectFirst("meta[property=og:image]")?.attr("content")?.ifBlank { null }
-            ?: manga.thumbnailUrl
-        manga.description = doc.selectFirst("meta[name=description]")?.attr("content")?.ifBlank { null }
+        val apiUrl = seriesApiUrl(manga.url)
+        val response = getJson(apiUrl)
+        val series = response.optJSONObject("series")
+            ?: throw IOException("AsuraScans returned no comic details")
+
+        manga.title = series.text("title") ?: manga.title
+        manga.thumbnailUrl = series.text("cover")?.let(::coverUrl) ?: manga.thumbnailUrl
+        manga.description = series.text("description")
+            ?.let { Jsoup.parse(it).text() }
+            ?.ifBlank { null }
             ?: manga.description
+        manga.author = series.text("author") ?: manga.author
+        manga.artist = series.text("artist") ?: manga.artist
+        manga.genre = series.optJSONArray("genres")?.let(::genres)?.ifBlank { null } ?: manga.genre
+        manga.status = when (series.text("status")?.lowercase()) {
+            "ongoing" -> 1
+            "completed" -> 2
+            "hiatus" -> 3
+            "dropped", "axed" -> 4
+            else -> manga.status
+        }
         return manga
     }
 
     override suspend fun getChapters(manga: SManga): List<SChapter> {
-        val doc = Jsoup.parse(getString(manga.url), manga.url)
-        val seriesPath = runCatching { URI(manga.url).path }.getOrNull()?.trimEnd('/')
-            ?: throw IOException("AsuraScans returned an invalid comic address")
-        val chapterPath = Regex("""^${Regex.escape(seriesPath)}/chapter/(\d+(?:\.\d+)?)$""")
-        val chapters = doc.select("a[href]").mapNotNull { a ->
-            val href = a.absUrl("href")
-            if (runCatching { URI(href).host }.getOrNull() != runCatching { URI(baseUrl).host }.getOrNull()) {
-                return@mapNotNull null
-            }
-            val path = runCatching { URI(href).path }.getOrNull()?.trimEnd('/') ?: return@mapNotNull null
-            val match = chapterPath.matchEntire(path) ?: return@mapNotNull null
-            val number = match.groupValues[1].toFloatOrNull() ?: return@mapNotNull null
-            val label = a.text().replace(Regex("""\s+"""), " ").trim()
-            val name = label.takeIf { parseChapterNumber(it) == number } ?: "Chapter ${match.groupValues[1]}"
-            val date = a.selectFirst("time")?.let { it.attr("datetime").ifBlank { it.text() } }.orEmpty()
+        val seriesUri = comicUri(manga.url)
+        val seriesPath = seriesUri.path.trimEnd('/')
+        val params = "search=${enc(manga.title)}&sort=latest&order=desc&limit=$PAGE_SIZE&offset=0"
+        val lookup = getJson("$API_BASE_URL/series?$params")
+        val seriesResults = lookup.optJSONArray("data")
+            ?: throw IOException("AsuraScans returned no series for chapter lookup")
+        val series = seriesResults.mapNotNullItems { item ->
+            val result = item as? JSONObject ?: return@mapNotNullItems null
+            val publicUrl = result.text("public_url")?.let(::comicUrl) ?: return@mapNotNullItems null
+            result.takeIf { runCatching { URI(publicUrl).path.trimEnd('/') == seriesPath }.getOrDefault(false) }
+        }.firstOrNull() ?: throw IOException("AsuraScans could not match this comic to its chapter list")
+
+        val latestChapter = series.optJSONArray("latest_chapters")?.optJSONObject(0)
+            ?: throw IOException("AsuraScans returned no chapter identifier for this comic")
+        val latestNumber = chapterNumberText(latestChapter.opt("number"))
+            ?: throw IOException("AsuraScans returned an invalid latest chapter number")
+        val seriesSlug = seriesPath.substringAfterLast('/')
+        val response = getJson("$API_BASE_URL/series/$seriesSlug/chapters/$latestNumber")
+        val chapterList = response.optJSONObject("data")?.optJSONArray("chapter_list")
+            ?: throw IOException("AsuraScans returned no chapter list")
+
+        val chapters = chapterList.mapNotNullItems { item ->
+            val chapter = item as? JSONObject ?: return@mapNotNullItems null
+            val numberText = chapterNumberText(chapter.opt("number")) ?: return@mapNotNullItems null
+            val number = numberText.toFloatOrNull() ?: return@mapNotNullItems null
             SChapter(
-                url = href,
-                name = name,
-                dateUpload = parseSiteDate(date),
+                url = "$baseUrl$seriesPath/chapter/$numberText",
+                name = "Chapter $numberText",
+                dateUpload = parseSiteDate(chapter.text("published_at") ?: chapter.text("created_at").orEmpty()),
                 chapterNumber = number
             )
         }.distinctBy { it.url }
@@ -84,31 +119,108 @@ class AsuraScansSource : HttpSource() {
     }
 
     override suspend fun getPages(chapter: SChapter): List<String> {
-        val doc = Jsoup.parse(getString(chapter.url), chapter.url)
-        val chapterImagePath = "/asura-images/chapters/"
-        val images = doc.select("img[src], img[data-src], img[data-lazy-src]")
-            .mapNotNull(::imageUrl)
-            .filter { chapterImagePath in it }
-            .distinct()
-            .ifEmpty {
-                Regex("""https?://[^"'\s<>]+?\.(?:jpe?g|png|webp|avif)(?:\?[^"'\s<>]*)?""", RegexOption.IGNORE_CASE)
-                    .findAll(doc.select("script").joinToString("\n") { it.data() })
-                    .map { it.value }
-                    .filter { chapterImagePath in it }
-                    .distinct()
-                    .toList()
-            }
-        if (images.isEmpty()) throw IOException("AsuraScans returned no readable pages for this chapter")
-        return images
+        val response = getJson(chapterApiUrl(chapter.url))
+        val data = response.optJSONObject("data")
+            ?: throw IOException("AsuraScans returned invalid chapter data")
+        if (data.optBoolean("is_locked")) throw IOException("AsuraScans chapter is locked")
+        val pages = data.optJSONObject("chapter")?.optJSONArray("pages")
+            ?: throw IOException("AsuraScans returned no chapter pages")
+        val imageUrls = pages.mapNotNullItems { page ->
+            (page as? JSONObject)?.text("url")?.let(::chapterImageUrl)
+        }.distinct()
+        if (imageUrls.isEmpty()) throw IOException("AsuraScans returned no readable pages for this chapter")
+        return imageUrls
     }
 
-    private fun imageUrl(img: org.jsoup.nodes.Element): String? =
-        listOf("data-src", "data-lazy-src", "src")
-            .map { img.attr(it).trim() }
-            .firstOrNull { it.isNotBlank() && !it.startsWith("data:") }
-            ?.let(::absoluteUrl)
+    private fun seriesApiUrl(url: String): String {
+        val uri = comicUri(url)
+        val slug = uri.path.trimEnd('/').substringAfterLast('/')
+        return "$API_BASE_URL/series/$slug"
+    }
+
+    private suspend fun getJson(url: String): JSONObject = try {
+        JSONObject(getString(url, mapOf("Accept" to "application/json")))
+    } catch (e: JSONException) {
+        throw IOException("AsuraScans returned invalid JSON", e)
+    }
+
+    private fun chapterApiUrl(url: String): String {
+        val uri = siteUri(url)
+        val match = CHAPTER_PATH.matchEntire(uri.path.trimEnd('/'))
+            ?: throw IOException("AsuraScans returned an invalid chapter address")
+        return "$API_BASE_URL/series/${match.groupValues[1]}/chapters/${match.groupValues[2]}"
+    }
+
+    private fun comicUri(url: String): URI {
+        val uri = siteUri(url)
+        if (!COMIC_PATH.matches(uri.path.trimEnd('/'))) {
+            throw IOException("AsuraScans returned an invalid comic address")
+        }
+        return uri
+    }
+
+    private fun siteUri(url: String): URI {
+        val uri = runCatching { URI(url) }.getOrNull()
+            ?: throw IOException("AsuraScans returned an invalid comic address")
+        if (uri.scheme != "https" || uri.host != SITE_HOST) {
+            throw IOException("AsuraScans returned an invalid comic address")
+        }
+        return uri
+    }
+
+    private fun comicUrl(url: String): String? {
+        val uri = runCatching { URI(baseUrl).resolve(url) }.getOrNull() ?: return null
+        return uri.toString().takeIf {
+            uri.scheme == "https" && uri.host == SITE_HOST && COMIC_PATH.matches(uri.path.trimEnd('/'))
+        }
+    }
+
+    private fun coverUrl(url: String): String? {
+        val uri = runCatching { URI(url) }.getOrNull() ?: return null
+        return uri.toString().takeIf {
+            uri.scheme == "https" && uri.host == CDN_HOST && uri.path.startsWith("/asura-images/covers/")
+        }
+    }
+
+    private fun chapterImageUrl(url: String): String? {
+        val uri = runCatching { URI(url) }.getOrNull() ?: return null
+        return uri.toString().takeIf {
+            uri.scheme == "https" && uri.host == CDN_HOST &&
+                uri.path.startsWith("/asura-images/chapters/")
+        }
+    }
+
+    private fun genres(values: JSONArray): String = values.mapNotNullItems { value ->
+        when (value) {
+            is JSONObject -> value.text("name")
+            is String -> value.takeIf(String::isNotBlank)
+            else -> null
+        }
+    }.distinct().joinToString(", ")
+
+    private fun JSONObject.text(key: String): String? =
+        optString(key).takeUnless { it.isBlank() || it == "null" }
+
+    private fun chapterNumberText(value: Any?): String? {
+        val raw = (value as? Number)?.toString() ?: (value as? String) ?: return null
+        if (!CHAPTER_NUMBER.matches(raw)) return null
+        return raw.toBigDecimalOrNull()?.stripTrailingZeros()?.toPlainString()
+    }
+
+    private fun <T> JSONArray.mapNotNullItems(transform: (Any?) -> T?): List<T> =
+        buildList {
+            for (index in 0 until length()) {
+                transform(opt(index))?.let(::add)
+            }
+        }
 
     private companion object {
+        const val API_BASE_URL = "https://api.asurascans.com/api"
+        const val SITE_HOST = "asurascans.com"
+        const val CDN_HOST = "cdn.asurascans.com"
         const val PAGE_SIZE = 20
+        val COMIC_PATH = Regex("""^/comics/[A-Za-z0-9._~-]+$""")
+        val CHAPTER_PATH = Regex("""^/comics/([A-Za-z0-9._~-]+)/chapter/(\d+(?:\.\d+)?)$""")
+        val CHAPTER_NUMBER = Regex("""^\d+(?:\.\d+)?$""")
     }
 }
