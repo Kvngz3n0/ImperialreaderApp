@@ -7,6 +7,7 @@
     <item android:id="@+id/action_custom_cover" android:title="Choose custom cover" app:showAsAction="never"/>
     <item android:id="@+id/action_reset_custom_cover" android:title="Reset custom cover" android:visible="false" app:showAsAction="never"/>
     <item android:id="@+id/action_migrate" android:title="Migrate to another source" app:showAsAction="never"/>
+    <item android:id="@+id/action_share" android:title="Share entry" app:showAsAction="never"/>
     <item android:id="@+id/action_mark_all_read" android:title="Mark all as read" app:showAsAction="never"/>
     <item android:id="@+id/action_mark_all_unread" android:title="Mark all as unread" app:showAsAction="never"/>
     <item android:id="@+id/action_delete_downloads" android:title="Delete all downloads" app:showAsAction="never"/>

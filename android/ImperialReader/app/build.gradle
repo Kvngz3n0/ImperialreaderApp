@@ -7,28 +7,32 @@ plugins {
 android {
     namespace 'com.imperialreader'
     compileSdk 34
+    def v18KeystorePath = System.getenv("ANDROID_V18_KEYSTORE_PATH")
 
     defaultConfig {
         applicationId "com.imperialreader"
         minSdk 26
         targetSdk 34
-        versionCode 37
-        versionName "V18.1"
+        versionCode 38
+        versionName "V18.2"
     }
 
     signingConfigs {
         v18Release {
-            def keystorePath = System.getenv("ANDROID_V18_KEYSTORE_PATH")
-            if (keystorePath) storeFile file(keystorePath)
-            storePassword System.getenv("ANDROID_V18_KEYSTORE_PASSWORD")
-            keyAlias System.getenv("ANDROID_V18_KEY_ALIAS")
-            keyPassword System.getenv("ANDROID_V18_KEY_PASSWORD")
+            if (v18KeystorePath) {
+                storeFile file(v18KeystorePath)
+                storePassword System.getenv("ANDROID_V18_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("ANDROID_V18_KEY_ALIAS")
+                keyPassword System.getenv("ANDROID_V18_KEY_PASSWORD")
+            }
         }
     }
 
     buildTypes {
         release {
-            signingConfig signingConfigs.v18Release
+            if (v18KeystorePath) {
+                signingConfig signingConfigs.v18Release
+            }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
@@ -78,6 +82,7 @@ dependencies {
     implementation 'io.coil-kt:coil:2.5.0'
     implementation 'io.coil-kt:coil-gif:2.5.0'
     implementation 'com.github.junrar:junrar:7.5.5'
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
 
     // Anime player (AnimePlayerActivity only)
     implementation 'androidx.media3:media3-exoplayer:1.2.1'

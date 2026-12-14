@@ -7,47 +7,142 @@ permissions:
   contents: read
 
 jobs:
-  build-release-apk:
+  build-unsigned:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      source_sha: ${{ steps.package.outputs.source_sha }}
+      apk_sha256: ${{ steps.package.outputs.apk_sha256 }}
 
     steps:
-      - name: Check out source
-        uses: actions/checkout@v4
+      - name: Check out exact dispatched commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
-      - name: Verify this is V18 source
+      - name: Require reviewed V38 source on main
         working-directory: android/ImperialReader
         run: |
           set -euo pipefail
-          grep -Eq 'versionCode[[:space:]]+37' app/build.gradle
-          grep -Eq 'versionName[[:space:]]+"V18\.1"' app/build.gradle
-          echo "V18 source verified."
+          test "$GITHUB_REF" = "refs/heads/main"
+          test "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" = "$GITHUB_SHA"
+          grep -Eq 'applicationId[[:space:]]+"com\.imperialreader"' app/build.gradle
+          grep -Eq 'versionCode[[:space:]]+38' app/build.gradle
+          grep -Eq 'versionName[[:space:]]+"V18\.2"' app/build.gradle
 
       - name: Set up Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
         with:
           accept-android-sdk-licenses: true
           packages: "platforms;android-34 build-tools;34.0.0"
 
       - name: Set up Gradle 8.2
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           gradle-version: "8.2"
 
-      - name: Restore and verify V18 signing key
+      - name: Build unsigned release APK without signing secrets
+        working-directory: android/ImperialReader
+        run: ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Record exact source and unsigned APK digest
+        id: package
+        working-directory: android/ImperialReader
+        run: |
+          set -euo pipefail
+          unsigned_apk="app/build/outputs/apk/release/app-release-unsigned.apk"
+          test -s "$unsigned_apk"
+          artifact_dir="$RUNNER_TEMP/imperial-reader-v38-unsigned"
+          mkdir -p "$artifact_dir"
+          cp "$unsigned_apk" "$artifact_dir/ImperialReader-V38-unsigned.apk"
+          apk_sha256="$(sha256sum "$artifact_dir/ImperialReader-V38-unsigned.apk" | awk '{print $1}')"
+          printf '%s\n' "$GITHUB_SHA" > "$artifact_dir/source-commit.txt"
+          printf '%s\n' "$apk_sha256" > "$artifact_dir/apk-sha256.txt"
+          echo "source_sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          echo "apk_sha256=$apk_sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Upload unsigned build artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ImperialReader-V38-unsigned
+          path: ${{ runner.temp }}/imperial-reader-v38-unsigned/*
+          if-no-files-found: error
+          retention-days: 3
+
+  sign-approved-artifact:
+    needs: build-unsigned
+    if: github.ref == 'refs/heads/main' && needs.build-unsigned.outputs.source_sha == github.sha
+    runs-on: ubuntu-latest
+    environment: v38-signing
+    permissions:
+      actions: read
+      contents: none
+
+    steps:
+      - name: Set up Java 17
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android build tools
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          accept-android-sdk-licenses: true
+          packages: "build-tools;34.0.0"
+
+      - name: Download artifact from this workflow run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ImperialReader-V38-unsigned
+          path: ${{ runner.temp }}/imperial-reader-v38-unsigned
+          run-id: ${{ github.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Verify commit, digest and unsigned APK metadata
+        id: verify-input
+        env:
+          EXPECTED_SOURCE_SHA: ${{ needs.build-unsigned.outputs.source_sha }}
+          EXPECTED_APK_SHA256: ${{ needs.build-unsigned.outputs.apk_sha256 }}
+        run: |
+          set -euo pipefail
+          artifact_dir="$RUNNER_TEMP/imperial-reader-v38-unsigned"
+          apk="$artifact_dir/ImperialReader-V38-unsigned.apk"
+          test "$(cat "$artifact_dir/source-commit.txt")" = "$GITHUB_SHA"
+          test "$GITHUB_SHA" = "$EXPECTED_SOURCE_SHA"
+          recorded_sha="$(cat "$artifact_dir/apk-sha256.txt")"
+          actual_sha="$(sha256sum "$apk" | awk '{print $1}')"
+          test "$recorded_sha" = "$EXPECTED_APK_SHA256"
+          test "$actual_sha" = "$EXPECTED_APK_SHA256"
+
+          badging="$("$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$apk")"
+          printf '%s\n' "$badging" |
+            grep -Eq "^package: name='com\\.imperialreader' versionCode='38' versionName='V18\\.2'([[:space:]]|$)"
+
+          if "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify "$apk" >/dev/null 2>&1; then
+            echo "ERROR: Build artifact must be unsigned before the approval-gated signing stage." >&2
+            exit 1
+          fi
+          echo "unsigned_apk=$apk" >> "$GITHUB_OUTPUT"
+
+      - name: Sign with the original V18 key
+        id: sign
         env:
           ANDROID_V18_KEYSTORE_BASE64: ${{ secrets.ANDROID_V18_KEYSTORE_BASE64 }}
           ANDROID_V18_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_V18_KEYSTORE_PASSWORD }}
           ANDROID_V18_KEY_PASSWORD: ${{ secrets.ANDROID_V18_KEY_PASSWORD }}
           ANDROID_V18_KEY_ALIAS: ${{ secrets.ANDROID_V18_KEY_ALIAS }}
+          UNSIGNED_APK: ${{ steps.verify-input.outputs.unsigned_apk }}
         run: |
           set -euo pipefail
-
           test -n "$ANDROID_V18_KEYSTORE_BASE64"
           test -n "$ANDROID_V18_KEYSTORE_PASSWORD"
           test -n "$ANDROID_V18_KEY_PASSWORD"
@@ -55,53 +150,45 @@ jobs:
 
           umask 077
           keystore="$(mktemp "$RUNNER_TEMP/imperial-v18-keystore.XXXXXX")"
-          trap 'rm -f "$keystore"' EXIT
+          trap 'rm -f -- "$keystore"' EXIT
           printf '%s' "$ANDROID_V18_KEYSTORE_BASE64" | base64 --decode > "$keystore"
 
-          ACTUAL=$(keytool -list -v \
+          fingerprint="$(keytool -list -v \
             -keystore "$keystore" \
             -storepass:env ANDROID_V18_KEYSTORE_PASSWORD \
             -alias "$ANDROID_V18_KEY_ALIAS" |
-            awk '/SHA256:/{print $2; exit}' | tr -d ':')
+            awk '/SHA256:/{print $2; exit}' | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          expected="bc0c30bb94d6b37212581fecb403dd07a24fe4081207e602c7a3c1d9acc0f54e"
+          test "$fingerprint" = "$expected"
 
-          EXPECTED="BC0C30BB94D6B37212581FECB403DD07A24FE4081207E602C7A3C1D9ACC0F54E"
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" sign \
+            --ks "$keystore" \
+            --ks-key-alias "$ANDROID_V18_KEY_ALIAS" \
+            --ks-pass env:ANDROID_V18_KEYSTORE_PASSWORD \
+            --key-pass env:ANDROID_V18_KEY_PASSWORD \
+            --out "$RUNNER_TEMP/ImperialReader-V38-signed.apk" \
+            "$UNSIGNED_APK"
 
-          if [ "$ACTUAL" != "$EXPECTED" ]; then
-            echo "ERROR: V18 signing certificate mismatch."
-            exit 1
-          fi
-
-          printf 'ANDROID_V18_KEYSTORE_PATH=%s\n' "$keystore" >> "$GITHUB_ENV"
-          trap - EXIT
-          echo "V18 signing certificate verified."
-
-      - name: Build V18 release APK
-        env:
-          ANDROID_V18_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_V18_KEYSTORE_PASSWORD }}
-          ANDROID_V18_KEY_PASSWORD: ${{ secrets.ANDROID_V18_KEY_PASSWORD }}
-          ANDROID_V18_KEY_ALIAS: ${{ secrets.ANDROID_V18_KEY_ALIAS }}
-        working-directory: android/ImperialReader
-        run: gradle assembleRelease --no-daemon
-
-      - name: Verify built APK signing identity
+      - name: Verify signed APK identity and integrity
         run: |
           set -euo pipefail
-          verification="$("$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs android/ImperialReader/app/build/outputs/apk/release/app-release.apk)"
-          printf '%s\n' "$verification" | grep -Fx 'Number of signers: 1' > /dev/null || { echo "ERROR: APK must have exactly one signer." >&2; exit 1; }
-          printf '%s\n' "$verification" | grep -Fx 'Signer #1 certificate SHA-256 digest: bc0c30bb94d6b37212581fecb403dd07a24fe4081207e602c7a3c1d9acc0f54e' > /dev/null || { echo "ERROR: APK signing certificate mismatch." >&2; exit 1; }
-          echo "Built APK signing certificate verified."
+          apk="$RUNNER_TEMP/ImperialReader-V38-signed.apk"
+          apksigner="$ANDROID_HOME/build-tools/34.0.0/apksigner"
+          badging="$("$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$apk")"
+          printf '%s\n' "$badging" |
+            grep -Eq "^package: name='com\\.imperialreader' versionCode='38' versionName='V18\\.2'([[:space:]]|$)"
 
-      - name: Remove temporary V18 keystore
-        if: always()
-        run: |
-          if [ -n "${ANDROID_V18_KEYSTORE_PATH:-}" ]; then
-            rm -f -- "$ANDROID_V18_KEYSTORE_PATH"
-          fi
+          verification="$("$apksigner" verify --verbose --print-certs "$apk")"
+          printf '%s\n' "$verification" | grep -Fx 'Number of signers: 1' >/dev/null
+          fingerprint="$(printf '%s\n' "$verification" |
+            awk -F': ' '/Signer #1 certificate SHA-256 digest:/{print $2}' |
+            tr '[:upper:]' '[:lower:]')"
+          test "$fingerprint" = "bc0c30bb94d6b37212581fecb403dd07a24fe4081207e602c7a3c1d9acc0f54e"
 
-      - name: Upload V18 APK
-        uses: actions/upload-artifact@v4
+      - name: Upload verified signed APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ImperialReader-V18-signed-APK
-          path: android/ImperialReader/app/build/outputs/apk/release/app-release.apk
+          name: ImperialReader-V38-Signed-Release
+          path: ${{ runner.temp }}/ImperialReader-V38-signed.apk
           if-no-files-found: error
           retention-days: 14

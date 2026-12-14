@@ -58,6 +58,9 @@ object BookActions {
                     val format = if (item.pdfUrl != null) "PDF" else "EPUB"
                     setPositiveButton("Download $format & add to library") { _, _ -> addToLibrary(activity, item) }
                 }
+                setNeutralButton("Share") { _, _ ->
+                    com.imperialreader.ui.sharing.ShareEntryActions.showBook(activity, item)
+                }
             }
             .setNegativeButton("Cancel", null)
             .show()

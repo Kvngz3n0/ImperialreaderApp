@@ -152,6 +152,9 @@ class MoreFragment : Fragment(R.layout.fragment_more) {
         view.findViewById<View>(R.id.rowSettings).setOnClickListener {
             startActivity(Intent(requireContext(), SettingsActivity::class.java))
         }
+        view.findViewById<View>(R.id.rowShareLibrary).setOnClickListener {
+            startActivity(Intent(requireContext(), com.imperialreader.ui.sharing.ShareLibraryActivity::class.java))
+        }
         view.findViewById<View>(R.id.rowAppUpdate).setOnClickListener { checkForAppUpdate() }
         view.findViewById<View>(R.id.rowBackup).setOnClickListener {
             MaterialAlertDialogBuilder(requireContext())

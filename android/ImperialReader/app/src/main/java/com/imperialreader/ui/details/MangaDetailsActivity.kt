@@ -457,6 +457,10 @@ class MangaDetailsActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity
             R.id.action_sort -> reversed.value = !reversed.value
             R.id.action_refresh -> refresh()
             R.id.action_migrate -> showMigrationSources()
+            R.id.action_share -> com.imperialreader.ui.sharing.ShareEntryActions.showForTag(
+                this,
+                mangaId
+            )
             R.id.action_download -> showDownloadDialog()
             R.id.action_mark_all_read -> markAll(true)
             R.id.action_mark_all_unread -> markAll(false)

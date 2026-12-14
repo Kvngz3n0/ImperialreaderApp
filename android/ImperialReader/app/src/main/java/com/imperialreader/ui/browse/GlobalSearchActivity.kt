@@ -335,6 +335,23 @@ class GlobalSearchActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity
                 val group = row.tag as TitleGroup
                 if (migrationCombinedMode) openMigrationGroup(group)
                 else openGroup(group, addToLibrary = true)
+            },
+            onShare = { row ->
+                val group = row.tag as TitleGroup
+                val entries = group.members.mapNotNull { member ->
+                    app.sources.get(member.sourceId)?.let {
+                        com.imperialreader.data.sharing.ShareRepository.fromCatalog(it, member.manga)
+                    }
+                }
+                if (entries.isEmpty()) {
+                    toast("No catalogue metadata is available to share")
+                } else {
+                    com.imperialreader.ui.sharing.ShareEntryActions.showBundle(
+                        this@GlobalSearchActivity,
+                        com.imperialreader.data.sharing.ShareBundle(entries),
+                        group.title
+                    )
+                }
             }
         )
         recycler.layoutManager = LinearLayoutManager(this)
@@ -1301,7 +1318,8 @@ class GlobalSearchActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity
                         cover = manga.thumbnailUrl,
                         badge2 = if (work.source.id == PawchiveSource.ID) pawchiveCreatorLabel(manga.url) else null,
                         headers = headers,
-                        tag = manga
+                        tag = manga,
+                        shareSourceId = work.source.id
                     )
                 },
                 resultCount = candidates.size

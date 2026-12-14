@@ -56,6 +56,13 @@ class UpdatesFragment : Fragment(R.layout.fragment_updates) {
                     app.downloads.enqueue(manga, listOf(u.chapter))
                     requireContext().toast("Queued: ${u.chapter.name}")
                 }
+            },
+            onShare = { row ->
+                val u = row.tag as UpdateItem
+                com.imperialreader.ui.sharing.ShareEntryActions.showForTag(
+                    requireActivity() as androidx.appcompat.app.AppCompatActivity,
+                    u.chapter.mangaId
+                )
             }
         )
         recycler.layoutManager = LinearLayoutManager(requireContext())

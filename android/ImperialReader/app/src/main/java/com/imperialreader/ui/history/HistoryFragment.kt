@@ -44,6 +44,13 @@ class HistoryFragment : Fragment(R.layout.fragment_history) {
             onAction = { row ->
                 val h = row.tag as HistoryItem
                 viewLifecycleOwner.lifecycleScope.launch { app.db.historyDao().delete(h.chapterId) }
+            },
+            onShare = { row ->
+                val h = row.tag as HistoryItem
+                com.imperialreader.ui.sharing.ShareEntryActions.showForTag(
+                    requireActivity() as androidx.appcompat.app.AppCompatActivity,
+                    h.mangaId
+                )
             }
         )
         recycler.layoutManager = LinearLayoutManager(requireContext())

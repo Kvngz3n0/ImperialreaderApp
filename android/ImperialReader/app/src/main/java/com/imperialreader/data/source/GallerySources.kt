@@ -314,15 +314,18 @@ class ImhentaiXxxSource : NhentaiXxxSource(
     pagePath = "view"
 )
 
-/** 9hentai.so's live JSON API provides search results, gallery metadata, and page counts. */
-class NineHentaiSource : HttpSource() {
+/** 9hentai.so's JSON API provides search results, gallery metadata, and page counts. */
+open class NineHentaiSource : HttpSource() {
+    private companion object {
+        const val RESULTS_PER_PAGE = 18
+        const val MAX_GALLERY_PAGES = 10_000
+    }
+
     override val id = "9hentai_so"
     override val name = "9hentai.so"
     override val lang = "en"
     override val baseUrl = "https://9hentai.so"
     override val nsfw = true
-
-    private val jsonType = "application/json; charset=utf-8".toMediaType()
 
     override suspend fun getPopular(page: Int): MangasPage = searchPage("", page)
     override suspend fun getLatest(page: Int): MangasPage = searchPage("", page)
@@ -343,27 +346,44 @@ class NineHentaiSource : HttpSource() {
                     .put("items", JSONObject().put("included", JSONArray()).put("excluded", JSONArray()))
             )
         val json = postJson("$baseUrl/api/getBook", JSONObject().put("search", form))
-        val results = json.optJSONArray("results") ?: JSONArray()
+        if (!json.optBoolean("status", false)) throw IOException("9hentai.so rejected the gallery search")
+        val results = json.optJSONArray("results")
+            ?: throw IOException("9hentai.so returned search data without a results list")
+        val total = json.optInt("total_count", -1)
+        if (total < 0) throw IOException("9hentai.so returned search data without a result count")
         val items = (0 until results.length()).mapNotNull { i ->
             val entry = results.optJSONObject(i) ?: return@mapNotNull null
-            val id = entry.opt("id")?.toString()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val title = entry.optString("title").ifBlank { return@mapNotNull null }
-            val imageServer = entry.optString("image_server").trimEnd('/')
+            val id = entry.opt("id")?.toString()
+                ?.takeIf { it.length <= 32 && it.all { digit -> digit in '0'..'9' } }
+                ?: return@mapNotNull null
+            val title = entry.optString("title").trim().ifBlank { return@mapNotNull null }
+            val imageServer = normalizeImageServer(entry.optString("image_server"))
             SManga(
                 url = "$baseUrl/g/$id/",
                 title = title,
-                thumbnailUrl = if (imageServer.isNotBlank()) "$imageServer/$id/cover-small.jpg" else "$baseUrl/images/$id/cover-small.jpg"
+                thumbnailUrl = imageServer?.let { "${it}cover-small.jpg" }
             )
-        }
-        return MangasPage(items.distinctBy { it.url }, items.isNotEmpty())
+        }.distinctBy { it.url }
+        val offset = (page.coerceAtLeast(1) - 1L) * RESULTS_PER_PAGE
+        val hasNextPage = offset + results.length() < total
+        return MangasPage(items, hasNextPage)
     }
 
     override suspend fun getMangaDetails(manga: SManga): SManga {
-        val book = bookById(galleryId(manga.url) ?: throw IOException("Invalid 9hentai.so gallery address"))
-        manga.title = book.optString("title").ifBlank { manga.title }
-        val id = book.opt("id")?.toString().orEmpty()
-        val server = book.optString("image_server").trimEnd('/')
-        if (id.isNotBlank() && server.isNotBlank()) manga.thumbnailUrl = "$server/$id/cover-small.jpg"
+        val id = galleryId(manga.url) ?: throw IOException("Invalid 9hentai.so gallery address")
+        val book = bookById(id)
+        manga.title = book.optString("title").trim().ifBlank { manga.title }
+        normalizeImageServer(book.optString("image_server"))?.let {
+            manga.thumbnailUrl = "${it}cover-small.jpg"
+        }
+        val document = Jsoup.parse(getString(manga.url), manga.url)
+        val heading = document.selectFirst("h1")?.text()?.trim().orEmpty()
+        if (heading.isNotBlank()) manga.title = heading
+        val tags = document.select("a[href^=/t/]").map { it.text().trim() }
+            .filter { it.isNotBlank() }.distinct()
+        if (tags.isNotEmpty()) manga.genre = tags.joinToString(", ")
+        document.selectFirst("meta[property=og:description]")?.attr("content")
+            ?.trim()?.takeIf { it.isNotBlank() }?.let { manga.description = it }
         return manga
     }
 
@@ -371,7 +391,7 @@ class NineHentaiSource : HttpSource() {
         val id = galleryId(manga.url) ?: throw IOException("Invalid 9hentai.so gallery address")
         val book = bookById(id)
         val count = book.optInt("total_page", 0)
-        if (count <= 0) throw IOException("9hentai.so returned an empty gallery")
+        if (count !in 1..MAX_GALLERY_PAGES) throw IOException("9hentai.so returned an invalid gallery page count")
         return listOf(SChapter(manga.url, "Gallery ($count pages)", chapterNumber = 1f))
     }
 
@@ -379,31 +399,61 @@ class NineHentaiSource : HttpSource() {
         val id = galleryId(chapter.url) ?: throw IOException("Invalid 9hentai.so gallery address")
         val book = bookById(id)
         val count = book.optInt("total_page", 0)
-        val server = book.optString("image_server").trimEnd('/')
-        if (count <= 0 || server.isBlank()) throw IOException("9hentai.so returned incomplete gallery metadata")
-        return (1..count).map { "$server/$id/$it.jpg" }
+        val server = normalizeImageServer(book.optString("image_server"))
+        if (count !in 1..MAX_GALLERY_PAGES || server == null) {
+            throw IOException("9hentai.so returned incomplete gallery metadata")
+        }
+        return (1..count).map { "$server$it.jpg" }
     }
 
     private suspend fun bookById(id: String): JSONObject {
         val json = postJson("$baseUrl/api/getBookByID", JSONObject().put("id", id))
-        return json.optJSONObject("results") ?: throw IOException("9hentai.so could not find that gallery")
+        if (!json.optBoolean("status", false)) throw IOException("9hentai.so could not find that gallery")
+        val book = json.optJSONObject("results")
+            ?: throw IOException("9hentai.so returned gallery data without a result")
+        val returnedId = book.opt("id")?.toString().orEmpty()
+        if (returnedId != id) {
+            throw IOException("9hentai.so returned a different gallery than requested")
+        }
+        return book
     }
 
-    private suspend fun postJson(url: String, payload: JSONObject): JSONObject {
+    protected open suspend fun postJson(url: String, payload: JSONObject): JSONObject {
         val request = Request.Builder()
             .url(url)
             .header("Accept", "application/json")
-            .post(payload.toString().toRequestBody(jsonType))
+            .header("X-Requested-With", "XMLHttpRequest")
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
             .build()
         client.await(request).use { response ->
             if (!response.isSuccessful) throw HttpStatusException(response.code, url)
             val text = response.body?.string().orEmpty()
-            return runCatching { JSONObject(text) }.getOrElse { throw IOException("9hentai.so returned invalid JSON") }
+            return try {
+                JSONObject(text)
+            } catch (e: Exception) {
+                throw IOException("9hentai.so returned invalid JSON", e)
+            }
         }
     }
 
-    private fun galleryId(url: String): String? =
-        Regex("""/g/(\d+)(?:/|$)""").find(url)?.groupValues?.get(1)
+    internal fun galleryId(url: String): String? {
+        val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return null
+        val host = uri.host?.lowercase()?.removePrefix("www.") ?: return null
+        if (uri.scheme?.lowercase() != "https" || uri.rawUserInfo != null ||
+            (uri.port != -1 && uri.port != 443) || host != "9hentai.so"
+        ) return null
+        return Regex("""^/g/(\d+)(?:/|$)""").find(uri.rawPath.orEmpty())?.groupValues?.get(1)
+    }
+
+    private fun normalizeImageServer(value: String): String? {
+        val uri = runCatching { java.net.URI(value.trim()) }.getOrNull() ?: return null
+        if (uri.scheme?.lowercase() != "https" || uri.host.orEmpty().lowercase() != "i.9hentai.so" ||
+            uri.rawUserInfo != null || (uri.port != -1 && uri.port != 443)
+        ) return null
+        val path = uri.path.orEmpty()
+        if (path.isBlank() || !path.endsWith('/')) return null
+        return uri.toString().substringBefore('?').substringBefore('#')
+    }
 }
 
 /** Source for the current xoxocomic.com comic/issue site; the older .net source stays available. */

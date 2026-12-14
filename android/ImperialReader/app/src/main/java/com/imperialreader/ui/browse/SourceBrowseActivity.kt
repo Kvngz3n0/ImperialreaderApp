@@ -423,7 +423,8 @@ class SourceBrowseActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity
                     else -> null
                 },
                 headers = headers,
-                tag = it
+                tag = it,
+                shareSourceId = source.id
             )
         }) {
             if (creatorBrowse() && page > 1) {

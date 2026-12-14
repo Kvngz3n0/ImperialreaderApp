@@ -5,12 +5,14 @@ import android.content.ClipboardManager
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.PopupMenu
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.imperialreader.R
+import com.imperialreader.util.app
 import com.imperialreader.util.dp
 import com.imperialreader.util.toast
 
@@ -23,7 +25,8 @@ data class CardItem(
     val dim: Boolean = false,
     val selected: Boolean = false,
     val headers: Map<String, String> = emptyMap(),
-    val tag: Any? = null
+    val tag: Any? = null,
+    val shareSourceId: String? = null
 )
 
 /** Cover-grid card used by Library, Browse and Global search (Mihon-style). */
@@ -39,6 +42,7 @@ class MangaCardAdapter(
         val badge1: TextView = view.findViewById(R.id.badgeUnread)
         val badge2: TextView = view.findViewById(R.id.badgeDl)
         val selectedMark: TextView = view.findViewById(R.id.selectionMark)
+        val more: TextView = view.findViewById(R.id.more)
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
@@ -60,6 +64,22 @@ class MangaCardAdapter(
         bindBadge(holder.badge2, item.badge2)
         holder.selectedMark.visibility = if (item.selected) View.VISIBLE else View.GONE
         holder.itemView.isActivated = item.selected
+        holder.more.visibility = if (item.selected) View.GONE else View.VISIBLE
+        holder.more.setOnClickListener { anchor ->
+            val popup = PopupMenu(anchor.context, anchor)
+            popup.menu.add("Share")
+            popup.setOnMenuItemClickListener {
+                (anchor.context as? androidx.appcompat.app.AppCompatActivity)?.let { activity ->
+                    com.imperialreader.ui.sharing.ShareEntryActions.showForTag(
+                        activity,
+                        item.tag,
+                        item.shareSourceId?.let { activity.app.sources.get(it) }
+                    )
+                }
+                true
+            }
+            popup.show()
+        }
         holder.itemView.setOnClickListener { onClick(item) }
         holder.itemView.setOnLongClickListener {
             onLongClick?.invoke(item)

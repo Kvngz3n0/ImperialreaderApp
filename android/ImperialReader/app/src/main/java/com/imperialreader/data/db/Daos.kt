@@ -90,6 +90,12 @@ interface ChapterDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAll(list: List<ChapterEntity>)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insert(chapter: ChapterEntity): Long
+
+    @Query("SELECT * FROM chapters WHERE mangaId = :mangaId AND url = :url LIMIT 1")
+    suspend fun find(mangaId: Long, url: String): ChapterEntity?
+
     @Update
     suspend fun update(chapter: ChapterEntity)
 
