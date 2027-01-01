@@ -158,6 +158,7 @@ class LocalTransferSession private constructor(
             host: String? = null,
             wifiSsid: String? = null,
             wifiPassphrase: String? = null,
+            onClientConnected: () -> Unit = {},
             onProgress: (Long, Long) -> Unit = { _, _ -> }
         ): LocalTransferSession = withContext(Dispatchers.IO) {
             if (!archive.isFile || archive.length() <= 0L) {
@@ -223,7 +224,8 @@ class LocalTransferSession private constructor(
                                         descriptor,
                                         archive,
                                         usedClientNonces,
-                                        onProgress
+                                        onProgress,
+                                        onClientConnected
                                     )
                                 } catch (_: IOException) {
                                     false
@@ -346,7 +348,8 @@ private fun serveOne(
     descriptor: LocalTransferDescriptor,
     archive: File,
     usedClientNonces: MutableSet<String>,
-    onProgress: (Long, Long) -> Unit
+    onProgress: (Long, Long) -> Unit,
+    onClientConnected: () -> Unit
 ): Boolean {
     val input = DataInputStream(socket.getInputStream())
     val output = DataOutputStream(socket.getOutputStream())
@@ -399,6 +402,7 @@ private fun serveOne(
     output.writeByte(STATUS_OK)
     output.writeLong(totalLength)
     output.flush()
+    onClientConnected()
     FileInputStream(archive).use { fileInput ->
         val buffer = ByteArray(MAX_TRANSFER_CHUNK_BYTES)
         var sent = 0L

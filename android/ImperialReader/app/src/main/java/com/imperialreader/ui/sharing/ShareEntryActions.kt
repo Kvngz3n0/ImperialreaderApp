@@ -23,6 +23,7 @@ import com.imperialreader.data.book.BookItem
 import com.imperialreader.data.db.MangaEntity
 import com.imperialreader.data.sharing.LocalTransferDescriptor
 import com.imperialreader.data.sharing.LocalTransferSession
+import com.imperialreader.data.sharing.NearbyWifiTransfer
 import com.imperialreader.data.sharing.ShareBundle
 import com.imperialreader.data.sharing.SharePackageManager
 import com.imperialreader.data.sharing.SharePayloadCodec
@@ -223,8 +224,7 @@ object ShareEntryActions {
                         val packageFile = SharePackageManager.create(activity, bundle, includeDownloads)
                         file = packageFile
                         val useHotspot = choice == 2 ||
-                            (choice == 0 && !com.imperialreader.data.sharing.NearbyWifiTransfer
-                                .hasWifiConnection(activity))
+                            (choice == 0 && !NearbyWifiTransfer.hasWifiConnection(activity))
                         if (useHotspot) {
                             activity.startActivity(
                                 Intent(activity, LocalHotspotTransferActivity::class.java)
@@ -233,14 +233,14 @@ object ShareEntryActions {
                             file = null
                         } else {
                             val progress = TextView(activity)
-                            val session = LocalTransferSession.start(packageFile) { sent, total ->
+                            val session = LocalTransferSession.start(packageFile, onProgress = { sent, total ->
                                 activity.runOnUiThread {
                                     if (!activity.isFinishing) {
                                         progress.text = if (sent >= total) "Transfer complete"
                                         else "Sent ${sent / 1024} / ${total / 1024} KB"
                                     }
                                 }
-                            }
+                            })
                             try {
                                 showTransferDialog(activity, session, packageFile, progress)
                                 file = null

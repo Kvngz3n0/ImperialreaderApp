@@ -4,12 +4,14 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.CheckBox
+import android.widget.ImageView
 import android.widget.TextView
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.imperialreader.R
 import com.imperialreader.data.db.MangaEntity
+import com.imperialreader.ui.common.loadCover
 
 internal class ShareEntryAdapter(
     private val onToggle: (MangaEntity) -> Unit,
@@ -21,6 +23,7 @@ internal class ShareEntryAdapter(
     class VH(view: View) : RecyclerView.ViewHolder(view) {
         val title: TextView = view.findViewById(R.id.title)
         val source: TextView = view.findViewById(R.id.source)
+        val cover: ImageView = view.findViewById(R.id.cover)
         val check: CheckBox = view.findViewById(R.id.check)
     }
 
@@ -31,10 +34,16 @@ internal class ShareEntryAdapter(
         val item = getItem(position)
         holder.title.text = item.manga.title
         holder.source.text = item.manga.source
+        holder.cover.loadCover(item.manga.displayCoverUrl)
         holder.check.setOnCheckedChangeListener(null)
         holder.check.isChecked = item.selected
+        holder.itemView.isSelected = item.selected
         holder.check.setOnCheckedChangeListener { _, _ -> onToggle(item.manga) }
-        holder.itemView.setOnClickListener { onOpen(item.manga) }
+        holder.itemView.setOnClickListener { onToggle(item.manga) }
+        holder.itemView.setOnLongClickListener {
+            onOpen(item.manga)
+            true
+        }
     }
 
     private object Diff : DiffUtil.ItemCallback<Item>() {

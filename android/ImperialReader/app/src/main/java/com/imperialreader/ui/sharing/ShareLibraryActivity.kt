@@ -23,7 +23,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
-import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -129,7 +129,7 @@ class ShareLibraryActivity : ThemedAppCompatActivity() {
             onOpen = { selectEntry(item = it) }
         )
         findViewById<RecyclerView>(R.id.shareEntries).apply {
-            layoutManager = LinearLayoutManager(this@ShareLibraryActivity)
+            layoutManager = GridLayoutManager(this@ShareLibraryActivity, app.prefs.libraryColumns.coerceIn(2, 4))
             adapter = entriesAdapter
         }
         findViewById<Button>(R.id.btnSelectAll).setOnClickListener {
@@ -385,10 +385,32 @@ class ShareLibraryActivity : ThemedAppCompatActivity() {
     }
 
     private fun startLocalTransfer(bundle: ShareBundle, includeDownloads: Boolean) {
-        ShareEntryActions.startLocalTransfer(this, bundle, includeDownloads)
+        findViewById<TextView>(R.id.connectionStatus).text = "Preparing a temporary hotspot for the receiving device…"
+        lifecycleScope.launch {
+            try {
+                val packageFile = SharePackageManager.create(this@ShareLibraryActivity, bundle, includeDownloads)
+                try {
+                    startActivity(
+                        Intent(this@ShareLibraryActivity, LocalHotspotTransferActivity::class.java)
+                            .putExtra(LocalHotspotTransferActivity.EXTRA_PACKAGE, packageFile.absolutePath)
+                    )
+                } catch (e: Exception) {
+                    packageFile.delete()
+                    throw e
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                findViewById<TextView>(R.id.connectionStatus).text =
+                    "Could not prepare nearby transfer: ${e.message}"
+                toast("Could not start nearby transfer: ${e.message}")
+            }
+        }
     }
 
     private fun showReceiveOptions() {
+        findViewById<TextView>(R.id.connectionStatus).text =
+            "Choose Scan QR to request Android to join a sender’s temporary hotspot."
         MaterialAlertDialogBuilder(this)
             .setTitle("Receive library")
             .setItems(arrayOf("Scan QR code", "Enter manual sharing code", "Import package")) { _, which ->
@@ -531,7 +553,13 @@ class ShareLibraryActivity : ThemedAppCompatActivity() {
         }
         var binding: AutoCloseable? = null
         try {
-            if (joiningHotspot) binding = NearbyWifiTransfer.joinHotspot(this, descriptor)
+            if (joiningHotspot) {
+                findViewById<TextView>(R.id.connectionStatus).text =
+                    "Requesting Android to join the sender’s temporary hotspot…"
+                binding = NearbyWifiTransfer.joinHotspot(this, descriptor)
+                findViewById<TextView>(R.id.connectionStatus).text = "Connected to the sender. Receiving library…"
+                findViewById<com.imperialreader.ui.common.ShootingStarView>(R.id.shootingStar).play()
+            }
             LocalTransferClient.receive(descriptor, output) { received, total ->
                 runOnUiThread {
                     progress.max = 100
@@ -548,6 +576,10 @@ class ShareLibraryActivity : ThemedAppCompatActivity() {
             toast("Transfer failed: ${e.message}")
         } finally {
             binding?.close()
+            if (!isFinishing) {
+                findViewById<TextView>(R.id.connectionStatus).text =
+                    "Send starts a temporary hotspot. Receive scans the sender’s QR and asks Android to join."
+            }
             dialog.dismiss()
             output.delete()
         }

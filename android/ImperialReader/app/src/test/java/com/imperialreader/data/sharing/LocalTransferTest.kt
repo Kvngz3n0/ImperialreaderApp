@@ -72,6 +72,7 @@ class LocalTransferTest {
                 offset += count
             }
         }
+
         val expectedDigest = digestFile(source)
         val received = File(directory, "received.bin")
         val session = LocalTransferSession.start(source)
@@ -79,6 +80,23 @@ class LocalTransferTest {
             LocalTransferClient.receive(session.descriptor, received)
             assertEquals(size, received.length())
             assertEquals(expectedDigest, digestFile(received))
+        } finally {
+            session.close()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun notifiesSenderWhenReceiverAuthenticates() = runBlocking {
+        val directory = createTempDir(prefix = "local-transfer-connected-test")
+        val source = File(directory, "package.bin").apply { writeBytes(ByteArray(128) { it.toByte() }) }
+        val received = File(directory, "received.bin")
+        val connected = CountDownLatch(1)
+        val session = LocalTransferSession.start(source, onClientConnected = { connected.countDown() })
+        try {
+            LocalTransferClient.receive(session.descriptor, received)
+            assertTrue("sender did not report the authenticated receiver", connected.await(1, TimeUnit.SECONDS))
+            assertArrayEquals(source.readBytes(), received.readBytes())
         } finally {
             session.close()
             directory.deleteRecursively()

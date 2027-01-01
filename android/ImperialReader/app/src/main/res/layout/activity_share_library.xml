@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
@@ -9,10 +10,57 @@
         android:id="@+id/toolbar"
         android:layout_width="match_parent"
         android:layout_height="?attr/actionBarSize"
-        android:title="Share Library"
+        android:title="Nearby Share"
         android:background="?attr/colorSurface"
-        app:navigationIcon="@drawable/ic_arrow_back"
-        xmlns:app="http://schemas.android.com/apk/res-auto" />
+        app:navigationIcon="@drawable/ic_arrow_back" />
+
+    <com.google.android.material.card.MaterialCardView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="12dp"
+        android:layout_marginTop="10dp"
+        android:layout_marginEnd="12dp"
+        app:cardCornerRadius="16dp"
+        app:cardElevation="2dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:padding="12dp">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Connect nearby"
+                    android:textColor="?attr/colorOnSurface"
+                    android:textSize="17sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/connectionStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingTop="4dp"
+                    android:text="Send starts a temporary hotspot. Receive scans the sender’s QR and asks Android to join."
+                    android:textColor="?attr/colorOnSurfaceVariant"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <com.imperialreader.ui.common.ShootingStarView
+                android:id="@+id/shootingStar"
+                android:layout_width="72dp"
+                android:layout_height="48dp"
+                android:contentDescription="Device connected" />
+        </LinearLayout>
+    </com.google.android.material.card.MaterialCardView>
 
     <TextView
         android:id="@+id/selectedCount"
@@ -42,7 +90,7 @@
         android:layout_height="wrap_content"
         android:layout_marginStart="16dp"
         android:layout_marginEnd="16dp"
-        android:hint="Search library"
+        android:hint="Search entries"
         android:inputType="text"
         android:singleLine="true" />
 
@@ -59,14 +107,14 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="Select all / clear" />
+            android:text="Select visible" />
 
         <Button
             android:id="@+id/btnCategory"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="Category" />
+            android:text="Categories" />
     </LinearLayout>
 
     <androidx.recyclerview.widget.RecyclerView
@@ -91,13 +139,13 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="Send / Share" />
+            android:text="Send to device" />
 
         <Button
             android:id="@+id/btnReceiveLibrary"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="Receive / Import" />
+            android:text="Receive" />
     </LinearLayout>
 </LinearLayout>

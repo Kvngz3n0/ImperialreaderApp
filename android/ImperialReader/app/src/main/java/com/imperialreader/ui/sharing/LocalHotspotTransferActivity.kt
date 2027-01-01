@@ -9,8 +9,9 @@ import androidx.lifecycle.lifecycleScope
 import com.imperialreader.data.sharing.LocalOnlyHotspotSession
 import com.imperialreader.data.sharing.LocalTransferSession
 import com.imperialreader.data.sharing.NearbyWifiTransfer
+import com.imperialreader.R
+import com.imperialreader.ui.common.ShootingStarView
 import com.imperialreader.ui.theme.ThemedAppCompatActivity
-import com.imperialreader.util.dp
 import com.imperialreader.util.toast
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -21,6 +22,8 @@ class LocalHotspotTransferActivity : ThemedAppCompatActivity() {
     private var hotspot: LocalOnlyHotspotSession? = null
     private var session: LocalTransferSession? = null
     private var started = false
+    private lateinit var status: TextView
+    private lateinit var shootingStar: ShootingStarView
 
     private val requestNearbyPermission =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
@@ -33,10 +36,9 @@ class LocalHotspotTransferActivity : ThemedAppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(TextView(this).apply {
-            text = "Preparing a secure temporary hotspot…"
-            setPadding(dp(24), dp(24), dp(24), dp(24))
-        })
+        setContentView(R.layout.activity_local_hotspot_transfer)
+        status = findViewById(R.id.hotspotStatus)
+        shootingStar = findViewById(R.id.shootingStar)
         val path = intent.getStringExtra(EXTRA_PACKAGE)
         val file = path?.let(::File)?.canonicalFile
         val cacheRoot = cacheDir.canonicalFile
@@ -63,22 +65,35 @@ class LocalHotspotTransferActivity : ThemedAppCompatActivity() {
         lifecycleScope.launch {
             try {
                 val archive = packageFile ?: throw IllegalStateException("Share package is unavailable")
+                status.text = "Requesting Android’s temporary hotspot…"
                 val reservation = NearbyWifiTransfer.startHotspot(this@LocalHotspotTransferActivity)
                 hotspot = reservation
-                val progress = TextView(this@LocalHotspotTransferActivity)
+                status.text = "Hotspot is ready. Ask the other device to scan the QR code."
+                val progress = TextView(this@LocalHotspotTransferActivity).apply {
+                    text = "Waiting for the receiving device…"
+                }
                 val transfer = LocalTransferSession.start(
                     archive,
                     host = reservation.host,
                     wifiSsid = reservation.ssid,
-                    wifiPassphrase = reservation.passphrase
-                ) { sent, total ->
-                    runOnUiThread {
-                        if (!isFinishing) {
-                            progress.text = if (sent >= total) "Transfer complete"
-                            else "Sent ${sent / 1024} / ${total / 1024} KB"
+                    wifiPassphrase = reservation.passphrase,
+                    onProgress = { sent, total ->
+                        runOnUiThread {
+                            if (!isFinishing) {
+                                progress.text = if (sent >= total) "Transfer complete"
+                                else "Sent ${sent / 1024} / ${total / 1024} KB"
+                            }
+                        }
+                    },
+                    onClientConnected = {
+                        runOnUiThread {
+                            if (!isFinishing) {
+                                status.text = "Device connected. Sending your library…"
+                                shootingStar.play()
+                            }
                         }
                     }
-                }
+                )
                 session = transfer
                 ShareEntryActions.showTransferDialog(
                     this@LocalHotspotTransferActivity,
@@ -90,6 +105,7 @@ class LocalHotspotTransferActivity : ThemedAppCompatActivity() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                status.text = "Could not start nearby transfer"
                 toast("Could not create a temporary hotspot: ${e.message}")
                 finish()
             }
