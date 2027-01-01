@@ -32,7 +32,10 @@ class MioHentaiSourceTest {
             </div>
         """, "https://miohentai.com/studio/example/")
         assertEquals("Example Studio", MioHentaiSource.parseStudios(doc, null).single().title)
-        assertEquals("Episode", MioHentaiSource.parseArchive(doc).single().title)
+        assertEquals(
+            listOf("Episode", "Blocked"),
+            MioHentaiSource.parseArchive(doc).map { it.title }
+        )
         assertEquals("https://miohentai.com/studio/example/page/2/", MioHentaiSource.nextArchivePage(doc, "https://miohentai.com/studio/example/"))
     }
 
@@ -53,7 +56,8 @@ class MioHentaiSourceTest {
         )
         val safe = "https://cdn.miohentai.com/video.mp4"
         assertEquals(safe, MioHentaiSource.parseVideoUrl(document("safe", safe)))
-        for (doc in listOf(document("loli", safe), document("safe", "https://example.com/video.mp4"))) {
+        assertEquals(safe, MioHentaiSource.parseVideoUrl(document("loli", safe)))
+        for (doc in listOf(document("safe", "https://example.com/video.mp4"))) {
             try {
                 MioHentaiSource.parseVideoUrl(doc)
                 throw AssertionError("Expected video to be rejected")

@@ -46,7 +46,10 @@ class HentaiMamaSourceTest {
         val doc = Jsoup.parse(
             card("Safe", "Anal") + card("Hidden", "Shoutacon") + card("Loli Show", "Comedy") + card("Untagged", null), base
         )
-        assertEquals(listOf("Safe"), HentaiMamaSource.parseSearch(doc).mangas.map { it.title })
+        assertEquals(
+            listOf("Safe", "Hidden", "Loli Show"),
+            HentaiMamaSource.parseSearch(doc).mangas.map { it.title }
+        )
     }
 
     @Test

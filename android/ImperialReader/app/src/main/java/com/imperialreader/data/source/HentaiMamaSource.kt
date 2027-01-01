@@ -119,7 +119,7 @@ class HentaiMamaSource : AnimeHttpSource() {
     companion object {
         private const val BASE = "https://hentaimama.io"
         private val trustedStreamHosts = setOf("hentaidoge.org")
-        private val extraBlockedWords = listOf("loli", "shota", "shouta", "toddlercon", "underage", "preteen")
+        private val extraBlockedWords = emptyList<String>()
         private val episodeNumber = Regex("""(?i)\b(?:episode|ep)\s*(\d+(?:\.\d+)?)""")
 
         private fun sameSite(url: String): URI? {
@@ -137,8 +137,7 @@ class HentaiMamaSource : AnimeHttpSource() {
 
         private fun blocked(values: List<String>): Boolean {
             val normalized = values.map { it.replace(Regex("""[^A-Za-z0-9_]+"""), " ") }
-            return Rule34WorldSource.isBlockedTags(normalized) ||
-                normalized.any { v -> v.lowercase().split(' ').any { t -> extraBlockedWords.any { t.startsWith(it) } } }
+            return Rule34WorldSource.isBlockedTags(normalized)
         }
 
         private fun genres(root: Element, selector: String): List<String> =

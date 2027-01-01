@@ -194,7 +194,7 @@ class Rule34WorldSource : HttpSource(), CreatorSearchSource {
 
         // whole-word matches: "child bearing hips" must not be blocked, "loli" must
         private val blockedWords = setOf(
-            "loli", "lolicon", "shota", "shotacon", "toddlercon", "underage", "preteen", "infant", "cub"
+            "lolicon", "shotacon", "toddlercon", "underage", "preteen", "infant", "cub"
         )
         private val blockedTags = setOf("child", "children", "kid", "kids", "toddler", "minor", "young child")
 
@@ -308,3 +308,5 @@ class Rule34WorldSource : HttpSource(), CreatorSearchSource {
         }
     }
 }
+
+

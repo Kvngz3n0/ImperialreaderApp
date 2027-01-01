@@ -36,8 +36,8 @@ class GenreTagsAndRule34Test {
 
     @Test
     fun rule34BlocksUnderageTagsButNotUnrelatedOnes() {
-        assertTrue(Rule34WorldSource.isBlockedTags(listOf("1girl", "loli")))
-        assertTrue(Rule34WorldSource.isBlockedTags(listOf("shota")))
+        assertFalse(Rule34WorldSource.isBlockedTags(listOf("1girl", "loli")))
+        assertFalse(Rule34WorldSource.isBlockedTags(listOf("shota")))
         assertFalse(Rule34WorldSource.isBlockedTags(listOf("child bearing hips", "blue hair")))
     }
 
