@@ -96,6 +96,9 @@ object NearbyWifiTransfer {
         if (descriptor.transport != LocalTransferDescriptor.TRANSPORT_HOTSPOT ||
             descriptor.expiresAt <= System.currentTimeMillis()
         ) throw IOException("The hotspot transfer code is invalid or expired")
+        val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
+            ?: throw IOException("This device does not provide Wi-Fi")
+        requireWifiEnabled(wifi.isWifiEnabled)
         val ssid = descriptor.wifiSsid ?: throw IOException("The transfer code has no hotspot name")
         val passphrase = descriptor.wifiPassphrase
             ?: throw IOException("The transfer code has no hotspot passphrase")
@@ -259,6 +262,12 @@ object NearbyWifiTransfer {
                 continuation.resumeWithException(IOException("Android rejected the hotspot details", e))
                 runCatching { connectivity.unregisterNetworkCallback(callback) }
             }
+        }
+    }
+
+    internal fun requireWifiEnabled(isWifiEnabled: Boolean) {
+        if (!isWifiEnabled) {
+            throw IOException("Turn on Wi-Fi on the receiving device, then retry joining the sender's hotspot.")
         }
     }
 

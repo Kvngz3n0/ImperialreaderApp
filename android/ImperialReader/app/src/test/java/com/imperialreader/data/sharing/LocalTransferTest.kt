@@ -32,6 +32,15 @@ import javax.crypto.spec.SecretKeySpec
 
 class LocalTransferTest {
     @Test
+    fun hotspotJoinRequiresWifiToBeEnabled() {
+        val error = assertThrows(IOException::class.java) {
+            NearbyWifiTransfer.requireWifiEnabled(false)
+        }
+        assertTrue(error.message.orEmpty().contains("Turn on Wi-Fi"))
+        NearbyWifiTransfer.requireWifiEnabled(true)
+    }
+
+    @Test
     fun hotspotAddressPrefersAndroidHotspotSubnet() {
         assertEquals(
             "192.168.43.1",
