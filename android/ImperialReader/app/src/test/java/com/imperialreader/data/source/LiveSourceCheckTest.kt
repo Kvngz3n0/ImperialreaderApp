@@ -4,14 +4,21 @@ import org.jsoup.Jsoup
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
+import kotlinx.coroutines.runBlocking
+import com.imperialreader.App
 import java.net.HttpURLConnection
 import java.net.URL
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.junit.runner.RunWith
 
 /**
  * Hits the REAL sites and checks the parsers return usable data (lists, chapters, images / MP4 files).
  * Skipped in normal builds; run with  LIVE_SOURCES=1 gradle testDebugUnitTest --tests "*LiveSourceCheckTest*" -i
  * or use the "Check live sources" GitHub Action. Every step prints what it found so a failure is easy to read.
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = App::class)
 class LiveSourceCheckTest {
     private val ua = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
 
@@ -33,6 +40,37 @@ class LiveSourceCheckTest {
         val code = c.responseCode
         val body = (if (code >= 400) c.errorStream else c.inputStream)?.bufferedReader()?.readText().orEmpty()
         return code to body
+    }
+
+    @Test
+    fun rule34WorldCreatorListingsAndMedia() = runBlocking {
+        enabled()
+        val source = Rule34WorldSource()
+        val popular = source.getPopular(1)
+        val latest = source.getLatest(1)
+        println("[Rule34 World] popular creators=${popular.mangas.size}, latest creators=${latest.mangas.size}")
+        assertTrue("popular creator list is empty", popular.mangas.any {
+            it.title.isNotBlank() && !it.thumbnailUrl.isNullOrBlank()
+        })
+        assertTrue("latest creator list is empty", latest.mangas.any {
+            it.title.isNotBlank() && !it.thumbnailUrl.isNullOrBlank()
+        })
+
+        val creator = popular.mangas.first { it.title.isNotBlank() && !it.thumbnailUrl.isNullOrBlank() }
+        val chapters = source.getChapters(creator)
+        assertTrue("creator has no readable posts", chapters.isNotEmpty())
+        var imageChecked = false
+        var videoChecked = false
+        for (chapter in chapters) {
+            val mediaType = source.galleryMediaType(SManga(url = chapter.url, title = chapter.name))
+            if ((mediaType == "Photo" && !imageChecked) || (mediaType == "Video" && !videoChecked)) {
+                assertTrue("post returned no reader pages", source.getPages(chapter).isNotEmpty())
+                if (mediaType == "Photo") imageChecked = true
+                if (mediaType == "Video") videoChecked = true
+            }
+            if (imageChecked && videoChecked) break
+        }
+        println("[Rule34 World] checked image=$imageChecked, video=$videoChecked across ${chapters.size} chapters")
     }
 
     @Test

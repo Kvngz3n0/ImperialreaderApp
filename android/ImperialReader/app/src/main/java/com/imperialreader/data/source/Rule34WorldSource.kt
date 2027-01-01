@@ -7,6 +7,8 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.awaitAll
 
@@ -40,6 +42,9 @@ class Rule34WorldSource : HttpSource(), CreatorSearchSource {
     private val postCache = object : LinkedHashMap<String, Post>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Post>?): Boolean = size > 40
     }
+    private val creatorListingLocks = ConcurrentHashMap<String, Mutex>()
+    private val creatorListingCache = ConcurrentHashMap<String, ConcurrentHashMap<Int, MangasPage>>()
+    private val shownCreatorsByList = ConcurrentHashMap<String, MutableSet<String>>()
 
     data class Creator(val name: String, val url: String)
 
@@ -71,9 +76,33 @@ class Rule34WorldSource : HttpSource(), CreatorSearchSource {
         MangasPage(entries.values.toList(), posts.hasNextPage)
     }
 
-    override suspend fun getPopular(page: Int): MangasPage = creatorListing(listing("/hot", page))
+    private suspend fun creatorListing(path: String, page: Int): MangasPage {
+        val lock = creatorListingLocks.computeIfAbsent(path) { Mutex() }
+        return lock.withLock {
+            val cached = creatorListingCache.computeIfAbsent(path) { ConcurrentHashMap() }
+            cached[page]?.let { return@withLock it }
+            val shown = shownCreatorsByList.getOrPut(path) { LinkedHashSet() }
+            if (page <= 1) shown.clear()
 
-    override suspend fun getLatest(page: Int): MangasPage = creatorListing(listing("/", page))
+            var sourcePage = page
+            for (offset in 0 until MAX_CREATOR_LISTING_SCAN_PAGES) {
+                val posts = listing(path, sourcePage)
+                if (posts.mangas.isEmpty()) break
+                val creators = creatorListing(posts).mangas.filterNot { it.url in shown }
+                if (creators.isNotEmpty()) {
+                    shown.addAll(creators.map { it.url })
+                    return@withLock MangasPage(creators, posts.hasNextPage).also { cached[page] = it }
+                }
+                if (!posts.hasNextPage) break
+                sourcePage++
+            }
+            throw IOException("Rule34 World: no new safe creators found within $MAX_CREATOR_LISTING_SCAN_PAGES listing pages")
+        }
+    }
+
+    override suspend fun getPopular(page: Int): MangasPage = creatorListing("/hot", page)
+
+    override suspend fun getLatest(page: Int): MangasPage = creatorListing("/", page)
 
     override suspend fun getGeneral(page: Int): MangasPage = listing("/", page)
 
@@ -188,9 +217,11 @@ class Rule34WorldSource : HttpSource(), CreatorSearchSource {
 
     companion object {
         private const val CDN = "https://rule34storage.b-cdn.net"
+        private const val MAX_CREATOR_LISTING_SCAN_PAGES = 3
         private val postPath = Regex("""/post/(\d+)""")
         private val aspectRatioTag = Regex("""^\d{1,2}:\d{1,2}$""")
         private val creatorKinds = setOf("artist", "creator", "user", "poster")
+        private val typedCreatorTagPath = Regex("""(?i)^(.+?)_?\((artist|creator|user|poster)\)$""")
 
         // whole-word matches: "child bearing hips" must not be blocked, "loli" must
         private val blockedWords = setOf(
@@ -259,15 +290,20 @@ class Rule34WorldSource : HttpSource(), CreatorSearchSource {
                     anchor.attr("rel"), anchor.className(), anchor.attr("title"),
                     anchor.attr("data-type"), anchor.attr("data-tag-type")
                 ).joinToString(" ")
-                val pathKind = runCatching { URI(anchor.absUrl("href")).path.orEmpty().trim('/').substringBefore('/') }
+                val anchorPath = runCatching { URI(anchor.absUrl("href")).path.orEmpty().trim('/') }
                     .getOrDefault("")
+                val pathKind = anchorPath.substringBefore('/')
                 val normalizedPathKind = pathKind.removeSuffix("s")
-                val kind = creatorKinds.firstOrNull { candidate ->
+                val typedPath = anchorPath.takeIf { '/' !in it }?.let(typedCreatorTagPath::matchEntire)
+                val kind = typedPath?.groupValues?.get(2)?.lowercase() ?: creatorKinds.firstOrNull { candidate ->
                     candidate == normalizedPathKind ||
                         Regex("""(?i)(?:^|[^\w])$candidate(?:$|[^\w])""").containsMatchIn(attributes)
                 } ?: return@forEach
                 val href = anchor.absUrl("href").takeIf { it.isNotBlank() }
-                addCreator(anchor.text().ifBlank { anchor.attr("title") }.ifBlank { kind }, href)
+                val name = anchor.text().ifBlank { anchor.attr("title") }
+                    .ifBlank { typedPath?.groupValues?.get(1)?.replace('_', ' ') ?: kind }
+                    .replace(Regex("""(?i)\s*\((artist|creator|user|poster)\)\s*$"""), "")
+                addCreator(name, href)
             }
             doc.select("a[href]").forEach { anchor ->
                 val linkText = anchor.text().trim()
