@@ -9,6 +9,7 @@ internal object VortexScansChapterParser {
     private val chapterRecordStart = Regex("""\${'$'}R\[\d+]=\{""")
     private val stringProperty = Regex("([A-Za-z][A-Za-z0-9]*):\"((?:\\\\.|[^\"\\\\])*)\"")
     private val numberProperty = Regex("""number:(-?\d+(?:\.\d+)?)""")
+    private val genresArrayStart = Regex("""genres:(?:\${'$'}R\[\d+]=)?\[""")
 
     fun featuredImage(html: String, mangaUrl: String): String? {
         val slug = URI(mangaUrl).path.trimEnd('/').substringAfterLast('/')
@@ -31,6 +32,50 @@ internal object VortexScansChapterParser {
             ?: return null
         val imageUri = runCatching { URI(mangaUrl).resolve(image) }.getOrNull() ?: return null
         return imageUri.toString().takeIf { imageUri.scheme in setOf("http", "https") && imageUri.host != null }
+    }
+
+    fun parseSeriesCards(html: String, baseUrl: String): List<SManga> {
+        val document = Jsoup.parse(html, baseUrl)
+        val cards = document.select("script").asSequence()
+            .flatMap { script ->
+                val source = script.data()
+                chapterRecordStart.findAll(source).map { match ->
+                    val openingBrace = match.range.last
+                    val closingBrace = findObjectEnd(source, openingBrace) ?: return@map null
+                    val record = source.substring(openingBrace + 1, closingBrace)
+                    val genresMarker = genresArrayStart.find(record)
+                        ?: return@map null
+                    val prefix = record.substring(0, genresMarker.range.first)
+                    val fields = stringProperty.findAll(prefix)
+                        .associate { it.groupValues[1] to decodeJsString(it.groupValues[2]) }
+                    val slug = fields["slug"]?.takeIf { it.matches(Regex("""[A-Za-z0-9._'-]+""")) }
+                        ?: return@map null
+                    val title = fields["postTitle"]?.takeIf(String::isNotBlank) ?: return@map null
+                    val arrayStart = genresMarker.range.last
+                    val arrayEnd = findArrayEnd(record, arrayStart) ?: return@map null
+                    val genreNames = chapterRecords(record.substring(arrayStart + 1, arrayEnd))
+                        .mapNotNull { genre ->
+                            stringProperty.findAll(genre)
+                                .firstOrNull { it.groupValues[1] == "name" }
+                                ?.groupValues?.get(2)
+                                ?.let(::decodeJsString)
+                                ?.takeIf(String::isNotBlank)
+                        }
+                        .distinct()
+                    val cover = fields["featuredImage"]?.let { image ->
+                        runCatching { URI(baseUrl).resolve(image) }.getOrNull()
+                            ?.takeIf { it.scheme in setOf("http", "https") && it.host != null }
+                            ?.toString()
+                    }
+                    val url = runCatching { URI(baseUrl).resolve("/series/$slug").toString() }.getOrNull()
+                        ?: return@map null
+                    SManga(url, title, thumbnailUrl = cover, genre = genreNames.joinToString(", ").ifBlank { null })
+                }
+            }
+            .filterNotNull()
+            .distinctBy { it.url }
+            .toList()
+        return cards
     }
 
     fun parse(html: String, mangaUrl: String): List<SChapter> {

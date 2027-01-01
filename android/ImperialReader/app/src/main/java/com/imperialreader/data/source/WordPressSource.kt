@@ -2,6 +2,7 @@ package com.imperialreader.data.source
 
 import com.imperialreader.data.network.CloudflareException
 import org.jsoup.Jsoup
+import java.io.IOException
 import java.net.URI
 
 /**
@@ -48,6 +49,20 @@ class WordPressSource(
     override suspend fun getPopular(page: Int) = engine().getPopular(page)
     override suspend fun getLatest(page: Int) = engine().getLatest(page)
     override suspend fun search(query: String, page: Int) = engine().search(query, page)
+    override suspend fun searchByGenre(query: String, page: Int): MangasPage {
+        val host = runCatching { URI(baseUrl).host?.removePrefix("www.") }.getOrNull()
+        if (host != "vortexscans.org") return engine().searchByGenre(query, page)
+        val normalizedQuery = normalizeTitle(query)
+        if (normalizedQuery.isBlank()) return MangasPage(emptyList(), false)
+
+        val html = getString("${baseUrl.trimEnd('/')}/series?sort=popular&page=$page")
+        val cards = VortexScansChapterParser.parseSeriesCards(html, baseUrl)
+        if (cards.isEmpty()) throw IOException("VortexScans did not include catalog genre data")
+        val matches = cards.filter { manga ->
+            normalizeTitle(manga.genre.orEmpty()).contains(normalizedQuery)
+        }
+        return MangasPage(matches, cards.isNotEmpty())
+    }
     override suspend fun getMangaDetails(manga: SManga): SManga {
         val source = engine()
         val host = runCatching { URI(baseUrl).host?.removePrefix("www.") }.getOrNull()
