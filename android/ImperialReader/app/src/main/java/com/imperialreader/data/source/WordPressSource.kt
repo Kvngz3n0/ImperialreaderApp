@@ -48,7 +48,28 @@ class WordPressSource(
 
     override suspend fun getPopular(page: Int) = engine().getPopular(page)
     override suspend fun getLatest(page: Int) = engine().getLatest(page)
-    override suspend fun search(query: String, page: Int) = engine().search(query, page)
+    override suspend fun search(query: String, page: Int): MangasPage {
+        val host = runCatching { URI(baseUrl).host?.removePrefix("www.") }.getOrNull()
+        if (host != "vortexscans.org") return engine().search(query, page)
+
+        val terms = Regex("""[\p{L}\p{N}]+""").findAll(query.lowercase())
+            .map { normalizeTitle(it.value) }
+            .filter(String::isNotBlank)
+            .distinct()
+            .toList()
+        if (terms.isEmpty()) return MangasPage(emptyList(), false)
+
+        val html = getString(
+            "${baseUrl.trimEnd('/')}/series?searchTerm=${enc(query)}&page=$page"
+        )
+        val cards = VortexScansChapterParser.parseSeriesCards(html, baseUrl)
+        val matches = cards.filter { manga ->
+            val title = normalizeTitle(manga.title)
+            terms.all(title::contains)
+        }
+        return MangasPage(matches, cards.isNotEmpty())
+    }
+
     override suspend fun searchByGenre(query: String, page: Int): MangasPage {
         val host = runCatching { URI(baseUrl).host?.removePrefix("www.") }.getOrNull()
         if (host != "vortexscans.org") return engine().searchByGenre(query, page)

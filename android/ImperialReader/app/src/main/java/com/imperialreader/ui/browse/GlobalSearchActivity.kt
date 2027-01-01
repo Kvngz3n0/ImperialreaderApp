@@ -1061,7 +1061,7 @@ class GlobalSearchActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity
                     work.operations["titles"] = SourceSearchOperation(
                         if (q.isBlank()) 1 else MAX_SOURCE_SEARCH_PAGES
                     ) { page -> if (q.isBlank()) source.getPopular(page) else searchSourceEntries(source, q, page) }
-                    if (q.length >= 2) {
+                    if (q.length >= 2 && !migrationMode) {
                         work.operations["genres"] = SourceSearchOperation(MAX_METADATA_SEARCH_PAGES) { page ->
                             source.searchByGenre(q, page)
                         }
@@ -1129,6 +1129,16 @@ class GlobalSearchActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity
         }
         selected.forEach { (name, spec) ->
             if (work.generation != searchGeneration) return
+            if (name == "genres" && work.results["titles"].orEmpty().any {
+                    normalizeTitle(it.title) == normalizeTitle(work.query)
+                }
+            ) {
+                work.operationErrors.remove(name)
+                work.challengeUrls.remove(name)
+                setOperationStatus(work, name, SourceSearchStatus.COMPLETED)
+                publishWorkResults(work)
+                return@forEach
+            }
             try {
                 setOperationStatus(work, name, SourceSearchStatus.PENDING)
                 val startPage = work.nextPages[name] ?: 1
