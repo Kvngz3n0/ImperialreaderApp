@@ -17,8 +17,8 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.TextView
+import android.view.WindowManager
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -536,22 +536,25 @@ class ShareLibraryActivity : ThemedAppCompatActivity() {
             if (!confirmHotspotJoin()) return
         }
         val output = File(cacheDir, "share/incoming-${System.currentTimeMillis()}.irshare")
-        val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+        val progressPanel = TransferProgressPanel(
+            this,
+            if (joiningHotspot) "Joining sender’s temporary hotspot…" else "Connecting to sender…"
+        )
         val dialog = MaterialAlertDialogBuilder(this)
             .setTitle("Receiving library")
-            .setMessage(
-                if (joiningHotspot) "Joining the sender's temporary hotspot. Internet may be unavailable until the transfer ends…"
-                else "Connecting to sender…"
-            )
-            .setView(progress)
+            .setView(progressPanel.view)
             .setNegativeButton("Cancel", null)
             .create()
         dialog.show()
+        dialog.setCanceledOnTouchOutside(false)
+        dialog.setCancelable(false)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val job = currentCoroutineContext()[kotlinx.coroutines.Job]
         dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
             job?.cancel()
         }
         var binding: AutoCloseable? = null
+        var receiverConnected = false
         try {
             if (joiningHotspot) {
                 findViewById<TextView>(R.id.connectionStatus).text =
@@ -559,11 +562,15 @@ class ShareLibraryActivity : ThemedAppCompatActivity() {
                 binding = NearbyWifiTransfer.joinHotspot(this, descriptor)
                 findViewById<TextView>(R.id.connectionStatus).text = "Connected to the sender. Receiving library…"
                 findViewById<com.imperialreader.ui.common.ShootingStarView>(R.id.shootingStar).play()
+                progressPanel.setStatus("Connected. Waiting for sender…")
             }
             LocalTransferClient.receive(descriptor, output) { received, total ->
                 runOnUiThread {
-                    progress.max = 100
-                    progress.progress = if (total > 0) (received * 100 / total).toInt() else 0
+                    if (!receiverConnected) {
+                        receiverConnected = true
+                        progressPanel.setConnected()
+                    }
+                    progressPanel.setProgress(received, total)
                 }
             }
             dialog.dismiss()
@@ -582,6 +589,7 @@ class ShareLibraryActivity : ThemedAppCompatActivity() {
             }
             dialog.dismiss()
             output.delete()
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
 

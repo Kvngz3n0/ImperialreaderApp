@@ -2,6 +2,7 @@ package com.imperialreader.ui.sharing
 
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.view.WindowManager
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -69,26 +70,23 @@ class LocalHotspotTransferActivity : ThemedAppCompatActivity() {
                 val reservation = NearbyWifiTransfer.startHotspot(this@LocalHotspotTransferActivity)
                 hotspot = reservation
                 status.text = "Hotspot is ready. Ask the other device to scan the QR code."
-                val progress = TextView(this@LocalHotspotTransferActivity).apply {
-                    text = "Waiting for the receiving device…"
-                }
+                val progressPanel = TransferProgressPanel(
+                    this@LocalHotspotTransferActivity,
+                    "Waiting for receiving device…"
+                )
                 val transfer = LocalTransferSession.start(
                     archive,
                     host = reservation.host,
                     wifiSsid = reservation.ssid,
                     wifiPassphrase = reservation.passphrase,
                     onProgress = { sent, total ->
-                        runOnUiThread {
-                            if (!isFinishing) {
-                                progress.text = if (sent >= total) "Transfer complete"
-                                else "Sent ${sent / 1024} / ${total / 1024} KB"
-                            }
-                        }
+                        runOnUiThread { if (!isFinishing) progressPanel.setProgress(sent, total) }
                     },
                     onClientConnected = {
                         runOnUiThread {
                             if (!isFinishing) {
                                 status.text = "Device connected. Sending your library…"
+                                progressPanel.setConnected()
                                 shootingStar.play()
                             }
                         }
@@ -99,7 +97,7 @@ class LocalHotspotTransferActivity : ThemedAppCompatActivity() {
                     this@LocalHotspotTransferActivity,
                     transfer,
                     archive,
-                    progress,
+                    progressPanel,
                     onDismiss = { finish() }
                 )
             } catch (e: CancellationException) {
@@ -113,10 +111,16 @@ class LocalHotspotTransferActivity : ThemedAppCompatActivity() {
     }
 
     override fun onDestroy() {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         session?.close()
         hotspot?.close()
         packageFile?.delete()
         super.onDestroy()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     companion object {

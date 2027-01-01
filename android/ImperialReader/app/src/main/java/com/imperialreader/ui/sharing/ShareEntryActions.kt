@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.view.Gravity
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -232,17 +233,22 @@ object ShareEntryActions {
                             )
                             file = null
                         } else {
-                            val progress = TextView(activity)
-                            val session = LocalTransferSession.start(packageFile, onProgress = { sent, total ->
-                                activity.runOnUiThread {
-                                    if (!activity.isFinishing) {
-                                        progress.text = if (sent >= total) "Transfer complete"
-                                        else "Sent ${sent / 1024} / ${total / 1024} KB"
+                            val progressPanel = TransferProgressPanel(activity, "Waiting for receiver to connect…")
+                            val session = LocalTransferSession.start(
+                                packageFile,
+                                onClientConnected = {
+                                    activity.runOnUiThread {
+                                        if (!activity.isFinishing) progressPanel.setConnected()
+                                    }
+                                },
+                                onProgress = { sent, total ->
+                                    activity.runOnUiThread {
+                                        if (!activity.isFinishing) progressPanel.setProgress(sent, total)
                                     }
                                 }
-                            })
+                            )
                             try {
-                                showTransferDialog(activity, session, packageFile, progress)
+                                showTransferDialog(activity, session, packageFile, progressPanel)
                                 file = null
                             } catch (e: Exception) {
                                 session.close()
@@ -322,7 +328,7 @@ object ShareEntryActions {
         activity: AppCompatActivity,
         session: LocalTransferSession,
         packageFile: File,
-        progress: TextView,
+        progressPanel: TransferProgressPanel,
         onDismiss: () -> Unit = {}
     ) {
         if (activity.isFinishing || activity.isDestroyed) {
@@ -334,28 +340,35 @@ object ShareEntryActions {
         val content = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            val image = ImageView(activity).apply {
-                setImageBitmap(qrBitmap(code, 640))
-                contentDescription = "Scan to receive the local transfer"
+        }
+        val qrImage = ImageView(activity).apply {
+            setImageBitmap(qrBitmap(code, 640))
+            contentDescription = "Scan to receive the local transfer"
+        }
+        content.addView(qrImage, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            activity.dp(300)
+        ))
+        val instructions = TextView(activity).apply {
+            text = "Connect both devices to the same Wi-Fi. This one-time code expires in five minutes."
+            if (session.descriptor.transport == LocalTransferDescriptor.TRANSPORT_HOTSPOT) {
+                text = "Scan this code on the receiver. It will join a temporary hotspot and may temporarily lose internet. " +
+                    "The code and hotspot credentials expire in five minutes."
             }
-            addView(image, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                activity.dp(300)
-            ))
-            addView(TextView(activity).apply {
-                text = "Connect both devices to the same Wi-Fi. This one-time code expires in five minutes."
-                if (session.descriptor.transport == LocalTransferDescriptor.TRANSPORT_HOTSPOT) {
-                    text = "Scan this code on the receiver. It will join a temporary hotspot and may temporarily lose internet. " +
-                        "The code and hotspot credentials expire in five minutes."
-                }
-                gravity = Gravity.CENTER
-                setPadding(activity.dp(16), activity.dp(8), activity.dp(16), activity.dp(8))
-                setTextIsSelectable(true)
-            })
-            addView(progress.apply { gravity = Gravity.CENTER })
+            gravity = Gravity.CENTER
+            setPadding(activity.dp(16), activity.dp(8), activity.dp(16), activity.dp(8))
+            setTextIsSelectable(true)
+        }
+        content.addView(instructions)
+        progressPanel.onConnected = {
+            qrImage.visibility = android.view.View.GONE
+            instructions.text = "Receiver connected. You can monitor the transfer below."
+        }
+        content.apply {
+            addView(progressPanel.view)
         }
         val dialog = MaterialAlertDialogBuilder(activity)
-            .setTitle("Waiting for receiver")
+            .setTitle("Nearby transfer")
             .setView(content)
             .setPositiveButton("Copy manual code") { _, _ ->
                 Unit
@@ -374,6 +387,8 @@ object ShareEntryActions {
             }
         }
         dialog.setOnShowListener {
+            dialog.setCanceledOnTouchOutside(false)
+            dialog.setCancelable(false)
             dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 activity.getSystemService(ClipboardManager::class.java)
                     .setPrimaryClip(ClipData.newPlainText("Local transfer", code))
@@ -385,8 +400,15 @@ object ShareEntryActions {
             activity.lifecycle.removeObserver(lifecycleObserver)
             session.close()
             packageFile.delete()
+            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
+        activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         dialog.show()
+        dialog.setCanceledOnTouchOutside(false)
+        dialog.setCancelable(false)
+        progressPanel.onComplete = {
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE).text = "Close transfer"
+        }
         activity.lifecycle.addObserver(lifecycleObserver)
         expiryJob = activity.lifecycleScope.launch {
             kotlinx.coroutines.delay((session.descriptor.expiresAt - System.currentTimeMillis()).coerceAtLeast(0L))
