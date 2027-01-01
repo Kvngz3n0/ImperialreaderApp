@@ -308,7 +308,10 @@ class GenericSource(
     // ------------------------------------------------------------------ details & chapters
 
     override suspend fun getMangaDetails(manga: SManga): SManga {
-        val d = doc(manga.url)
+        return getMangaDetails(manga, doc(manga.url))
+    }
+
+    internal fun getMangaDetails(manga: SManga, d: Document): SManga {
         manga.title = d.selectFirst("h1")?.text()?.trim()?.takeIf { it.length >= 2 }
             ?: d.selectFirst("meta[property=og:title]")?.attr("content")?.substringBefore(" - ")?.trim()?.takeIf { it.isNotBlank() }
             ?: manga.title

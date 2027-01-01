@@ -10,6 +10,29 @@ internal object VortexScansChapterParser {
     private val stringProperty = Regex("([A-Za-z][A-Za-z0-9]*):\"((?:\\\\.|[^\"\\\\])*)\"")
     private val numberProperty = Regex("""number:(-?\d+(?:\.\d+)?)""")
 
+    fun featuredImage(html: String, mangaUrl: String): String? {
+        val slug = URI(mangaUrl).path.trimEnd('/').substringAfterLast('/')
+        if (slug.isBlank()) return null
+        val document = Jsoup.parse(html, mangaUrl)
+        val script = document.select("script")
+            .firstOrNull { it.data().contains("initialChapters:") }
+            ?.data()
+            ?: return null
+        val postMarker = Regex("slug:\"${Regex.escape(slug)}\",post:\\\$R\\[\\d+]=\\{")
+            .find(script) ?: return null
+        val openingBrace = postMarker.range.last
+        val closingBrace = findObjectEnd(script, openingBrace) ?: return null
+        val post = script.substring(openingBrace + 1, closingBrace)
+        val image = stringProperty.findAll(post)
+            .firstOrNull { it.groupValues[1] == "featuredImage" }
+            ?.groupValues?.get(2)
+            ?.let(::decodeJsString)
+            ?.takeIf(String::isNotBlank)
+            ?: return null
+        val imageUri = runCatching { URI(mangaUrl).resolve(image) }.getOrNull() ?: return null
+        return imageUri.toString().takeIf { imageUri.scheme in setOf("http", "https") && imageUri.host != null }
+    }
+
     fun parse(html: String, mangaUrl: String): List<SChapter> {
         val document = Jsoup.parse(html, mangaUrl)
         val script = document.select("script")

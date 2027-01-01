@@ -1,6 +1,7 @@
 package com.imperialreader.data.source
 
 import com.imperialreader.data.network.CloudflareException
+import org.jsoup.Jsoup
 import java.net.URI
 
 /**
@@ -47,7 +48,19 @@ class WordPressSource(
     override suspend fun getPopular(page: Int) = engine().getPopular(page)
     override suspend fun getLatest(page: Int) = engine().getLatest(page)
     override suspend fun search(query: String, page: Int) = engine().search(query, page)
-    override suspend fun getMangaDetails(manga: SManga) = engine().getMangaDetails(manga)
+    override suspend fun getMangaDetails(manga: SManga): SManga {
+        val source = engine()
+        val host = runCatching { URI(baseUrl).host?.removePrefix("www.") }.getOrNull()
+        val generic = source as? GenericSource
+        if (host != "vortexscans.org" || generic == null) {
+            return source.getMangaDetails(manga)
+        }
+
+        val html = getString(manga.url)
+        val details = generic.getMangaDetails(manga, Jsoup.parse(html, manga.url))
+        VortexScansChapterParser.featuredImage(html, manga.url)?.let { details.thumbnailUrl = it }
+        return details
+    }
     override suspend fun getChapters(manga: SManga): List<SChapter> {
         val host = runCatching { URI(baseUrl).host?.removePrefix("www.") }.getOrNull()
         return if (host == "vortexscans.org") {

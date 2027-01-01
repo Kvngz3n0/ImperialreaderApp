@@ -7,6 +7,27 @@ import java.io.IOException
 
 class VortexScansChapterParserTest {
     @Test
+    fun prefersTheSeriesFeaturedCoverOverItsSocialPreviewImage() {
+        val html = """
+            <html><head><meta property="og:image" content="https://vortexscans.org/og-preview.webp"/></head>
+            <body><script>
+                self.__vastro__={data:${'$'}R[1]={slug:"sample-series",post:${'$'}R[2]={
+                    id:5,slug:"sample-series",featuredImage:"https://cdn.example/animated-cover.gif",
+                    banner:"https://cdn.example/wide-banner.png"
+                },initialChapters:${'$'}R[3]=[${'$'}R[4]={id:9,slug:"chapter-1",number:1,title:""}],totalChapterCount:1};
+            </script></body></html>
+        """.trimIndent()
+
+        assertEquals(
+            "https://cdn.example/animated-cover.gif",
+            VortexScansChapterParser.featuredImage(
+                html,
+                "https://vortexscans.org/series/sample-series"
+            )
+        )
+    }
+
+    @Test
     fun parsesAllSerializedChaptersIncludingThoseNotRenderedAsLinks() {
         val html = """
             <html><body>
