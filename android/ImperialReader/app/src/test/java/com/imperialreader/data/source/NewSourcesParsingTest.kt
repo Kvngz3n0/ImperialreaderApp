@@ -61,6 +61,53 @@ class NewSourcesParsingTest {
     }
 
     @Test
+    fun manhwaFanCurrentChapterApiParsesEntriesAndPagination() {
+        val mangaUrl = "$mf/manga/anz-2025/"
+        assertEquals(
+            "$mf/api/comics/anz-2025/chapters?page=2&per_page=50&order=desc",
+            ManhwaFanSource.chapterApiUrl(mangaUrl, 2)
+        )
+        assertEquals(
+            "$mf/manga/anz-2025/chapter-9?style=list",
+            ManhwaFanSource.chapterPageUrl("$mf/manga/anz-2025/chapter-9/")
+        )
+        val json = """
+            {
+              "success": true,
+              "data": {
+                "chapters": [
+                  {"chapter_id": 11, "chapter_num": 9, "chapter_name": "Chapter 9", "chapter_slug": "chapter-9", "updated_at": "2026-12-31T21:49:29.000000Z"},
+                  {"chapter_id": 10, "chapter_num": 8, "chapter_name": "Chapter 8", "chapter_slug": "chapter-8", "updated_at": "2026-12-31T21:48:50.000000Z"}
+                ],
+                "current_page": 1, "per_page": 1, "last_page": 2, "total": 2
+              }
+            }
+        """.trimIndent()
+
+        val result = ManhwaFanSource.parseChapterApiPage(json, mangaUrl)
+        assertEquals(listOf("Chapter 9", "Chapter 8"), result.chapters.map { it.name })
+        assertEquals(listOf(9f, 8f), result.chapters.map { it.chapterNumber })
+        assertEquals(listOf("$mf/manga/anz-2025/chapter-9", "$mf/manga/anz-2025/chapter-8"), result.chapters.map { it.url })
+        assertTrue(result.chapters.all { it.dateUpload > 0L })
+        assertEquals(1, result.currentPage)
+        assertEquals(2, result.lastPage)
+    }
+
+    @Test
+    fun manhwaFanCurrentChapterApiKeepsSuccessfulEmptyListAndRejectsMalformedResponses() {
+        val mangaUrl = "$mf/manga/anz-2025/"
+        val empty = """{"success":true,"data":{"chapters":[],"current_page":1,"last_page":1}}"""
+        assertTrue(ManhwaFanSource.parseChapterApiPage(empty, mangaUrl).chapters.isEmpty())
+
+        try {
+            ManhwaFanSource.parseChapterApiPage("""{"success":false,"message":"Not found"}""", mangaUrl)
+            throw AssertionError("failed API response must not be treated as an empty chapter list")
+        } catch (expected: java.io.IOException) {
+            assertEquals("Not found", expected.message)
+        }
+    }
+
+    @Test
     fun manhwaFanChapterImagesSkipThumbnailsAndLogos() {
         val doc = Jsoup.parse(
             """

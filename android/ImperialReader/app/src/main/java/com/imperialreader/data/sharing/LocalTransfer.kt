@@ -40,10 +40,22 @@ data class LocalTransferDescriptor(
     val port: Int,
     val sessionId: String,
     val token: ByteArray,
-    val expiresAt: Long
+    val expiresAt: Long,
+    val transport: String = TRANSPORT_LOCAL_WIFI,
+    val wifiSsid: String? = null,
+    val wifiPassphrase: String? = null
 ) {
     fun toCode(): String {
         require(token.size == TOKEN_BYTES)
+        require(transport == TRANSPORT_LOCAL_WIFI || transport == TRANSPORT_HOTSPOT)
+        require(
+            if (transport == TRANSPORT_HOTSPOT) {
+                !wifiSsid.isNullOrBlank() && wifiSsid.toByteArray(Charsets.UTF_8).size <= 32 &&
+                    !wifiPassphrase.isNullOrBlank() && wifiPassphrase.length in 8..63
+            } else {
+                wifiSsid == null && wifiPassphrase == null
+            }
+        )
         val json = JSONObject()
             .put("version", TRANSFER_VERSION)
             .put("host", host)
@@ -51,6 +63,9 @@ data class LocalTransferDescriptor(
             .put("session", sessionId)
             .put("token", Base64.getUrlEncoder().withoutPadding().encodeToString(token))
             .put("expiresAt", expiresAt)
+            .put("transport", transport)
+        wifiSsid?.let { json.put("ssid", it) }
+        wifiPassphrase?.let { json.put("passphrase", it) }
         val encoded = Base64.getUrlEncoder().withoutPadding()
             .encodeToString(json.toString().toByteArray(Charsets.UTF_8))
         return "$CODE_PREFIX$encoded"
@@ -58,22 +73,32 @@ data class LocalTransferDescriptor(
 
     companion object {
         const val TOKEN_BYTES = 32
-        const val CODE_PREFIX = "IRNET2:"
-        private const val TRANSFER_VERSION = 2
+        const val CODE_PREFIX = "IRNET3:"
+        const val LEGACY_CODE_PREFIX = "IRNET2:"
+        const val TRANSPORT_LOCAL_WIFI = "wifi"
+        const val TRANSPORT_HOTSPOT = "hotspot"
+        private const val TRANSFER_VERSION = 3
+
+        fun isTransferCode(code: String): Boolean =
+            code.startsWith(CODE_PREFIX) || code.startsWith(LEGACY_CODE_PREFIX)
 
         fun fromCode(code: String): LocalTransferDescriptor {
-            if (code.length > 2_048 || !code.startsWith(CODE_PREFIX)) {
+            if (code.length > 2_048 || !isTransferCode(code)) {
                 throw IOException("Invalid local transfer code")
             }
+            val prefix = if (code.startsWith(CODE_PREFIX)) CODE_PREFIX else LEGACY_CODE_PREFIX
             val json = try {
                 JSONObject(
-                    Base64.getUrlDecoder().decode(code.removePrefix(CODE_PREFIX))
+                    Base64.getUrlDecoder().decode(code.removePrefix(prefix))
                         .toString(Charsets.UTF_8)
                 )
             } catch (e: Exception) {
                 throw IOException("Invalid local transfer code", e)
             }
-            if (json.optInt("version", -1) != TRANSFER_VERSION) {
+            val version = json.optInt("version", -1)
+            if ((prefix == CODE_PREFIX && version != TRANSFER_VERSION) ||
+                (prefix == LEGACY_CODE_PREFIX && version != 2)
+            ) {
                 throw IOException("Unsupported local transfer version")
             }
             val host = json.optString("host")
@@ -85,6 +110,10 @@ data class LocalTransferDescriptor(
                 throw IOException("Invalid local transfer token", e)
             }
             val expiresAt = json.optLong("expiresAt", 0L)
+            val transport = if (version == 2) TRANSPORT_LOCAL_WIFI
+                else json.optString("transport", TRANSPORT_LOCAL_WIFI)
+            val wifiSsid = json.optString("ssid").takeIf { it.isNotBlank() }
+            val wifiPassphrase = json.optString("passphrase").takeIf { it.isNotBlank() }
             val address = if (IPV4_LITERAL.matches(host)) {
                 runCatching { InetAddress.getByName(host) }.getOrNull()
             } else {
@@ -94,10 +123,17 @@ data class LocalTransferDescriptor(
                 address.isLoopbackAddress || address.isLinkLocalAddress ||
                 host.length > 128 || port !in 1..65535 ||
                 runCatching { UUID.fromString(sessionId) }.isFailure ||
-                token.size != TOKEN_BYTES || expiresAt <= System.currentTimeMillis()
+                token.size != TOKEN_BYTES || expiresAt <= System.currentTimeMillis() ||
+                transport !in setOf(TRANSPORT_LOCAL_WIFI, TRANSPORT_HOTSPOT) ||
+                (transport == TRANSPORT_HOTSPOT &&
+                    (wifiSsid.isNullOrBlank() || wifiSsid.toByteArray(Charsets.UTF_8).size > 32 ||
+                        wifiPassphrase.isNullOrBlank() || wifiPassphrase.length !in 8..63)) ||
+                (transport == TRANSPORT_LOCAL_WIFI && (wifiSsid != null || wifiPassphrase != null))
             ) throw IOException("Invalid or expired local transfer details")
             val normalizedHost = address.hostAddress ?: throw IOException("Invalid local transfer address")
-            return LocalTransferDescriptor(normalizedHost, port, sessionId, token, expiresAt)
+            return LocalTransferDescriptor(
+                normalizedHost, port, sessionId, token, expiresAt, transport, wifiSsid, wifiPassphrase
+            )
         }
     }
 }
@@ -119,20 +155,34 @@ class LocalTransferSession private constructor(
     companion object {
         suspend fun start(
             archive: File,
+            host: String? = null,
+            wifiSsid: String? = null,
+            wifiPassphrase: String? = null,
             onProgress: (Long, Long) -> Unit = { _, _ -> }
         ): LocalTransferSession = withContext(Dispatchers.IO) {
             if (!archive.isFile || archive.length() <= 0L) {
                 throw IOException("Invalid share package")
             }
-            val host = localIpv4Address()
-            val server = ServerSocket(0, 5, InetAddress.getByName(host))
+            val serverHost = host ?: localIpv4Address()
+            val transport = if (wifiSsid != null || wifiPassphrase != null) {
+                if (wifiSsid.isNullOrBlank() || wifiPassphrase.isNullOrBlank()) {
+                    throw IOException("Hotspot name and passphrase are required")
+                }
+                LocalTransferDescriptor.TRANSPORT_HOTSPOT
+            } else {
+                LocalTransferDescriptor.TRANSPORT_LOCAL_WIFI
+            }
+            val server = ServerSocket(0, 5, InetAddress.getByName(serverHost))
             server.soTimeout = SESSION_LIFETIME_MS.toInt()
             val descriptor = LocalTransferDescriptor(
-                host = host,
+                host = serverHost,
                 port = server.localPort,
                 sessionId = UUID.randomUUID().toString(),
                 token = ByteArray(LocalTransferDescriptor.TOKEN_BYTES).also(SecureRandom()::nextBytes),
-                expiresAt = System.currentTimeMillis() + SESSION_LIFETIME_MS
+                expiresAt = System.currentTimeMillis() + SESSION_LIFETIME_MS,
+                transport = transport,
+                wifiSsid = wifiSsid,
+                wifiPassphrase = wifiPassphrase
             )
             val sessionJob = SupervisorJob()
             val scope = CoroutineScope(sessionJob + Dispatchers.IO)

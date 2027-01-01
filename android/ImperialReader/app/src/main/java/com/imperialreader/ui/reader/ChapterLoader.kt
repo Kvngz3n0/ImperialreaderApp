@@ -153,16 +153,13 @@ object ChapterLoader {
             Archives.extractImages(ctx, doc, dir)
             marker.writeText("ok")
         }
-        return dir.listFiles()
-            ?.filter { it.isFile && (isImageName(it.name) || LocalArtworkPreview.supports(it.name)) }
-            ?.sortedWith(compareBy(NaturalOrder) { it.name })
-            ?.map { file ->
+        return Archives.sortedExtractedImages(dir)
+            .map { file ->
                 if (LocalArtworkPreview.supports(file.name)) {
                     LocalArtworkPreview.readerPage(ctx, DocumentFile.fromFile(file))
                 } else {
                     Uri.fromFile(file).toString()
                 }
             }
-            ?: emptyList()
     }
 }

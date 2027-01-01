@@ -53,7 +53,11 @@ open class MadaraSource(
     }
 
     private fun parseListItem(el: Element): SManga? {
-        val link = el.selectFirst(".post-title a, h3 a, h5 a, a[href]") ?: return null
+        val link = el.selectFirst(".post-title a, h3 a, h5 a")
+            ?: el.select("a[href]").firstOrNull {
+                it.text().isNotBlank() || it.attr("title").isNotBlank()
+            }
+            ?: return null
         val title = link.text().trim().ifBlank { link.attr("title").trim() }
         if (title.isBlank()) return null
         val href = link.absUrl("href").ifBlank { absoluteUrl(link.attr("href")) }

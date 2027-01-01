@@ -116,7 +116,8 @@ class LibraryFragment : Fragment(R.layout.fragment_library) {
                 }
             }
         )
-        recycler.layoutManager = GridLayoutManager(requireContext(), prefs.libraryColumns)
+        adapter.listMode = prefs.libraryListView
+        recycler.layoutManager = GridLayoutManager(requireContext(), if (prefs.libraryListView) 1 else prefs.libraryColumns)
         recycler.adapter = adapter
         recycler.itemAnimator = object : DefaultItemAnimator() {
             init {
@@ -220,11 +221,13 @@ class LibraryFragment : Fragment(R.layout.fragment_library) {
             swipe.isRefreshing = false
             if (libraryRefreshInProgress) return@setOnRefreshListener
             libraryRefreshInProgress = true
+            val categoryToRefresh = selectedCategory.value
+                .takeIf { app.prefs.perCategoryRefresh && it >= 0 }
             viewLifecycleOwner.lifecycleScope.launch {
                 sprite.start(speed = 1.5f)
                 try {
                     LibraryRefreshNotification.show(requireContext(), 0, 0)
-                    val n = app.repo.updateLibrary(onProgress = { done, total ->
+                    val n = app.repo.updateLibrary(categoryId = categoryToRefresh, onProgress = { done, total ->
                         LibraryRefreshNotification.show(requireContext(), done, total)
                     })
                     requireContext().toast(if (n > 0) "$n new chapter(s)" else "Library is up to date")
@@ -302,7 +305,13 @@ class LibraryFragment : Fragment(R.layout.fragment_library) {
 
     override fun onResume() {
         super.onResume()
-        (recycler.layoutManager as? GridLayoutManager)?.spanCount = requireContext().app.prefs.libraryColumns
+        val libraryPrefs = requireContext().app.prefs
+        val listView = libraryPrefs.libraryListView
+        if (adapter.listMode != listView) {
+            adapter.listMode = listView
+            recycler.adapter = adapter
+        }
+        (recycler.layoutManager as? GridLayoutManager)?.spanCount = if (listView) 1 else libraryPrefs.libraryColumns
         tick.value = tick.value + 1
         updateSelectionMenu()
     }

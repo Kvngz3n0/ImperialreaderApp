@@ -21,6 +21,7 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import com.imperialreader.data.book.BookItem
 import com.imperialreader.data.db.MangaEntity
+import com.imperialreader.data.sharing.LocalTransferDescriptor
 import com.imperialreader.data.sharing.LocalTransferSession
 import com.imperialreader.data.sharing.ShareBundle
 import com.imperialreader.data.sharing.SharePackageManager
@@ -209,31 +210,57 @@ object ShareEntryActions {
     }
 
     internal fun startLocalTransfer(activity: AppCompatActivity, bundle: ShareBundle, includeDownloads: Boolean) {
-        activity.lifecycleScope.launch {
-            try {
-                val file = SharePackageManager.create(activity, bundle, includeDownloads)
-                val progress = TextView(activity)
-                val session = LocalTransferSession.start(file) { sent, total ->
-                    activity.runOnUiThread {
-                        if (!activity.isFinishing) {
-                            progress.text = if (sent >= total) "Transfer complete"
-                            else "Sent ${sent / 1024} / ${total / 1024} KB"
+        MaterialAlertDialogBuilder(activity)
+            .setTitle("Connect the devices")
+            .setItems(arrayOf(
+                "Automatic (use Wi-Fi when connected; hotspot otherwise)",
+                "Use the current Wi-Fi network",
+                "Create a temporary hotspot (receiver may lose internet)"
+            )) { _, choice ->
+                activity.lifecycleScope.launch {
+                    var file: File? = null
+                    try {
+                        val packageFile = SharePackageManager.create(activity, bundle, includeDownloads)
+                        file = packageFile
+                        val useHotspot = choice == 2 ||
+                            (choice == 0 && !com.imperialreader.data.sharing.NearbyWifiTransfer
+                                .hasWifiConnection(activity))
+                        if (useHotspot) {
+                            activity.startActivity(
+                                Intent(activity, LocalHotspotTransferActivity::class.java)
+                                    .putExtra(LocalHotspotTransferActivity.EXTRA_PACKAGE, packageFile.absolutePath)
+                            )
+                            file = null
+                        } else {
+                            val progress = TextView(activity)
+                            val session = LocalTransferSession.start(packageFile) { sent, total ->
+                                activity.runOnUiThread {
+                                    if (!activity.isFinishing) {
+                                        progress.text = if (sent >= total) "Transfer complete"
+                                        else "Sent ${sent / 1024} / ${total / 1024} KB"
+                                    }
+                                }
+                            }
+                            try {
+                                showTransferDialog(activity, session, packageFile, progress)
+                                file = null
+                            } catch (e: Exception) {
+                                session.close()
+                                throw e
+                            }
+                            file = null
                         }
+                    } catch (e: CancellationException) {
+                        file?.delete()
+                        throw e
+                    } catch (e: Exception) {
+                        file?.delete()
+                        activity.toast("Could not start local transfer: ${e.message}")
                     }
                 }
-                try {
-                    showTransferDialog(activity, session, file, progress)
-                } catch (e: Exception) {
-                    session.close()
-                    file.delete()
-                    throw e
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                activity.toast("Could not start local transfer: ${e.message}")
             }
-        }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     internal fun sharePackage(activity: AppCompatActivity, file: File) {
@@ -295,7 +322,8 @@ object ShareEntryActions {
         activity: AppCompatActivity,
         session: LocalTransferSession,
         packageFile: File,
-        progress: TextView
+        progress: TextView,
+        onDismiss: () -> Unit = {}
     ) {
         if (activity.isFinishing || activity.isDestroyed) {
             session.close()
@@ -316,6 +344,10 @@ object ShareEntryActions {
             ))
             addView(TextView(activity).apply {
                 text = "Connect both devices to the same Wi-Fi. This one-time code expires in five minutes."
+                if (session.descriptor.transport == LocalTransferDescriptor.TRANSPORT_HOTSPOT) {
+                    text = "Scan this code on the receiver. It will join a temporary hotspot and may temporarily lose internet. " +
+                        "The code and hotspot credentials expire in five minutes."
+                }
                 gravity = Gravity.CENTER
                 setPadding(activity.dp(16), activity.dp(8), activity.dp(16), activity.dp(8))
                 setTextIsSelectable(true)
@@ -337,6 +369,7 @@ object ShareEntryActions {
                 else {
                     session.close()
                     packageFile.delete()
+                    onDismiss()
                 }
             }
         }

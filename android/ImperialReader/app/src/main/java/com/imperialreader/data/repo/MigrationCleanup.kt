@@ -6,14 +6,18 @@ import com.imperialreader.App
 import com.imperialreader.data.db.ChapterEntity
 import com.imperialreader.data.db.MangaEntity
 import com.imperialreader.data.source.CombinedSource
+import com.imperialreader.data.source.SChapter
 import com.imperialreader.data.source.SManga
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import java.io.IOException
+import java.net.URI
 
 internal enum class MigrationDownloads { DELETE, KEEP }
+internal data class DuplicateMigrationPair(val original: MangaEntity, val duplicate: MangaEntity)
+internal data class PendingMigrationSummary(val original: String, val destination: String)
 
 internal class MigrationCleanupException(val destinationId: Long, cause: Exception) :
     IOException("Destination saved, but cleanup is incomplete: ${cause.message}", cause)
@@ -106,6 +110,71 @@ internal class MigrationCleanup(
         }
         if (!matches) throw IOException("Complete the pending cleanup for the previous destination first")
         return destination.id
+    }
+
+    suspend fun pendingMigrationSummaries(): List<PendingMigrationSummary> {
+        val records = journal.all.filterKeys { it.startsWith("pending:") }
+        return records.mapNotNull { (key, raw) ->
+            val originalId = key.removePrefix("pending:").toLongOrNull() ?: return@mapNotNull null
+            val record = runCatching { JSONArray(raw as String) }.getOrNull() ?: return@mapNotNull null
+            val original = app.db.mangaDao().getById(originalId)
+            val destinationId = record.optLong(2, -1L)
+            val destination = if (destinationId > 0L) app.db.mangaDao().getById(destinationId) else null
+            PendingMigrationSummary(
+                original = original?.title ?: "Entry $originalId",
+                destination = destination?.title ?: "destination needs review"
+            )
+        }
+    }
+
+    suspend fun duplicatePairs(): List<DuplicateMigrationPair> {
+        val favorites = app.db.mangaDao().getFavorites()
+        val pairs = linkedMapOf<Pair<Long, Long>, DuplicateMigrationPair>()
+        favorites.groupBy { "${it.source}\u0000${MigrationEntryIdentity.canonicalUrl(it.url)}" }
+            .values.forEach { addPairs(it, pairs) }
+        favorites.mapNotNull { manga ->
+            val host = runCatching { URI(manga.url).host?.lowercase() }.getOrNull() ?: return@mapNotNull null
+            "${manga.source}\u0000$host\u0000${MigrationMatcher.normalize(manga.title)}" to manga
+        }.groupBy({ it.first }, { it.second }).values.forEach { addPairs(it, pairs) }
+        return pairs.values.toList()
+    }
+
+    suspend fun mergeDuplicate(
+        original: MangaEntity,
+        duplicate: MangaEntity,
+        downloads: MigrationDownloads
+    ): MangaMigrationResult {
+        val candidate = SManga(
+            url = duplicate.url,
+            title = duplicate.title,
+            thumbnailUrl = duplicate.coverUrl,
+            author = duplicate.author,
+            artist = duplicate.artist,
+            description = duplicate.description,
+            genre = duplicate.genre,
+            status = duplicate.status
+        )
+        if (!MigrationEntryIdentity.matches(duplicate.source, candidate, original)) {
+            throw IOException("The entries no longer match; duplicate merge was cancelled")
+        }
+        val destinationChapters = app.db.chapterDao().getAll(duplicate.id).map { chapter ->
+            SChapter(
+                url = chapter.url,
+                name = chapter.name,
+                dateUpload = chapter.dateUpload,
+                chapterNumber = chapter.chapterNumber,
+                scanlator = chapter.scanlator
+            )
+        }
+        return migrateAndRemove(original, downloads) {
+            val result = MangaMigrationManager(app.repo).migrate(
+                from = original,
+                target = candidate,
+                targetSourceId = duplicate.source,
+                preparedTarget = MigrationChapterLoader.Snapshot(candidate, destinationChapters)
+            )
+            result to result.manga.id
+        }
     }
 
     private suspend fun removeOriginal(original: MangaEntity, destinationId: Long, downloads: MigrationDownloads) {
@@ -215,6 +284,47 @@ internal class MigrationCleanup(
     }
 
     companion object {
+        internal fun recordPendingBeforeFavorite(app: App, original: MangaEntity, destinationId: Long): Boolean {
+            val value = JSONArray()
+                .put(original.source)
+                .put(original.url)
+                .put(destinationId)
+                .toString()
+            return app.getSharedPreferences("migration_cleanup", Context.MODE_PRIVATE)
+                .edit()
+                .putString("pending:${original.id}", value)
+                .commit()
+        }
+
+        internal fun clearPendingAfterRolledBackFavorite(app: App, originalId: Long) {
+            app.getSharedPreferences("migration_cleanup", Context.MODE_PRIVATE)
+                .edit()
+                .remove("pending:$originalId")
+                .commit()
+        }
+
+        private fun addPairs(
+            entries: List<MangaEntity>,
+            output: MutableMap<Pair<Long, Long>, DuplicateMigrationPair>
+        ) {
+            for (i in entries.indices) {
+                for (j in i + 1 until entries.size) {
+                    val left = entries[i]
+                    val right = entries[j]
+                    val candidate = SManga(
+                        url = right.url,
+                        title = right.title,
+                        author = right.author,
+                        artist = right.artist
+                    )
+                    if (MigrationEntryIdentity.matches(right.source, candidate, left)) {
+                        val key = minOf(left.id, right.id) to maxOf(left.id, right.id)
+                        output.putIfAbsent(key, DuplicateMigrationPair(left, right))
+                    }
+                }
+            }
+        }
+
         internal fun progressTransferred(originals: List<ChapterEntity>, targets: List<ChapterEntity>): Boolean {
             if (targets.isEmpty() && originals.any { it.read || it.bookmark || it.lastPageRead > 0 }) return false
             val required = originals.indices.filter { index ->

@@ -100,6 +100,8 @@ class AppPrefs(context: Context) {
     val showBrowseEntryCount: Boolean get() = sp.getBoolean("show_browse_entry_count", false)
 
     val libraryColumns: Int get() = sp.getString("library_columns", "3")?.toIntOrNull() ?: 3
+    val perCategoryRefresh: Boolean get() = sp.getBoolean("per_category_refresh", false)
+    val libraryListView: Boolean get() = sp.getString("library_layout", "grid") == "list"
     val libraryTransitionsEnabled: Boolean get() = sp.getBoolean("library_transitions_enabled", true)
     val libraryTransitionStyle: String get() = sp.getString("library_transition_style", "fade") ?: "fade"
 

@@ -9,7 +9,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.io.IOException
+import java.util.Base64
 import java.util.UUID
+import org.json.JSONObject
 
 class LocalTransferDescriptorTest {
     @Test
@@ -28,6 +30,50 @@ class LocalTransferDescriptorTest {
         assertEquals(descriptor.port, decoded.port)
         assertEquals(descriptor.sessionId, decoded.sessionId)
         assertArrayEquals(descriptor.token, decoded.token)
+        assertEquals(LocalTransferDescriptor.TRANSPORT_LOCAL_WIFI, decoded.transport)
+    }
+
+    @Test
+    fun encodesAndDecodesTemporaryHotspotCredentials() {
+        val descriptor = LocalTransferDescriptor(
+            host = "192.168.49.1",
+            port = 48122,
+            sessionId = UUID.randomUUID().toString(),
+            token = ByteArray(LocalTransferDescriptor.TOKEN_BYTES) { it.toByte() },
+            expiresAt = System.currentTimeMillis() + 60_000,
+            transport = LocalTransferDescriptor.TRANSPORT_HOTSPOT,
+            wifiSsid = "ImperialReader",
+            wifiPassphrase = "temporary-secret"
+        )
+
+        val decoded = LocalTransferDescriptor.fromCode(descriptor.toCode())
+
+        assertEquals(descriptor.host, decoded.host)
+        assertEquals(descriptor.transport, decoded.transport)
+        assertEquals(descriptor.wifiSsid, decoded.wifiSsid)
+        assertEquals(descriptor.wifiPassphrase, decoded.wifiPassphrase)
+        assertArrayEquals(descriptor.token, decoded.token)
+    }
+
+    @Test
+    fun stillReadsExistingLanTransferCodes() {
+        val sessionId = UUID.randomUUID().toString()
+        val json = JSONObject()
+            .put("version", 2)
+            .put("host", "192.168.1.25")
+            .put("port", 48122)
+            .put("session", sessionId)
+            .put("token", Base64.getUrlEncoder().withoutPadding().encodeToString(
+                ByteArray(LocalTransferDescriptor.TOKEN_BYTES) { it.toByte() }
+            ))
+            .put("expiresAt", System.currentTimeMillis() + 60_000)
+        val code = LocalTransferDescriptor.LEGACY_CODE_PREFIX +
+            Base64.getUrlEncoder().withoutPadding().encodeToString(json.toString().toByteArray())
+
+        val decoded = LocalTransferDescriptor.fromCode(code)
+
+        assertEquals(sessionId, decoded.sessionId)
+        assertEquals(LocalTransferDescriptor.TRANSPORT_LOCAL_WIFI, decoded.transport)
     }
 
     @Test

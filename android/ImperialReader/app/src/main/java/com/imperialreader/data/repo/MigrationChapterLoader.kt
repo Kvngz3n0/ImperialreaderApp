@@ -9,11 +9,13 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeout
 import java.io.IOException
 
 internal class MigrationChapterLoader(
@@ -51,8 +53,14 @@ internal class MigrationChapterLoader(
                 val task = requestScope.async(Dispatchers.IO) {
                     sourceLimit.withPermit {
                         globalLimit.withPermit {
-                            val details = source.getMangaDetails(input)
-                            val chapters = source.getChapters(details)
+                            val (details, chapters) = try {
+                                withTimeout(SOURCE_TIMEOUT_MS) {
+                                    val details = source.getMangaDetails(input)
+                                    details to source.getChapters(details)
+                                }
+                            } catch (e: TimeoutCancellationException) {
+                                throw IOException("${source.name} timed out while loading the chapter list", e)
+                            }
                             if (chapters.isEmpty() || chapters.any { it.url.isBlank() || it.name.isBlank() }) {
                                 throw IOException("${source.name} returned an empty or invalid chapter list")
                             }
@@ -88,5 +96,6 @@ internal class MigrationChapterLoader(
     companion object {
         private const val TTL_NANOS = 120_000_000_000L
         private const val MAX_ENTRIES = 64
+        private const val SOURCE_TIMEOUT_MS = 90_000L
     }
 }

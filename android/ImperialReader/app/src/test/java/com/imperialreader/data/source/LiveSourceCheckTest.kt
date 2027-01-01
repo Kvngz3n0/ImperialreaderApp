@@ -26,7 +26,10 @@ class LiveSourceCheckTest {
         c.setRequestProperty("User-Agent", ua)
         referer?.let { c.setRequestProperty("Referer", it) }
         headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
-        if (method == "POST") c.doOutput = true.also { c.outputStream.use { } }
+        if (method == "POST") {
+            c.doOutput = true
+            c.outputStream.use { }
+        }
         val code = c.responseCode
         val body = (if (code >= 400) c.errorStream else c.inputStream)?.bufferedReader()?.readText().orEmpty()
         return code to body
@@ -43,27 +46,19 @@ class LiveSourceCheckTest {
         assertTrue("no series parsed from the home page", list.isNotEmpty())
         assertTrue("series without cover: ${list.count { it.thumbnailUrl == null }}/${list.size}", list.count { it.thumbnailUrl != null } > list.size / 2)
 
-        // Chapter list: try the same endpoints the app uses
+        // The active site script loads chapters from its JSON comics API.
         val series = list.first()
         val mangaUrl = series.url.trimEnd('/') + "/"
-        val ajaxHeaders = mapOf("X-Requested-With" to "XMLHttpRequest", "Referer" to mangaUrl)
-        var chapters = runCatching {
-            val (c, body) = get(mangaUrl + "ajax/chapters/", "POST", headers = ajaxHeaders)
-            println("[ManhwaFan] POST ajax/chapters -> HTTP $c, ${body.length} chars")
-            ManhwaFanSource.parseChapters(Jsoup.parse(body, mangaUrl), mangaUrl)
-        }.getOrElse { println("[ManhwaFan] ajax/chapters failed: $it"); emptyList() }
-        if (chapters.isEmpty()) {
-            val (c, body) = get(mangaUrl)
-            println("[ManhwaFan] series page HTTP $c, ${body.length} chars")
-            val doc = Jsoup.parse(body, mangaUrl)
-            chapters = ManhwaFanSource.parseChapters(doc, mangaUrl)
-            println("[ManhwaFan] post id = ${ManhwaFanSource.postIdOf(doc)}")
-        }
+        val apiUrl = ManhwaFanSource.chapterApiUrl(mangaUrl, 1)
+        val (c, body) = get(apiUrl, referer = mangaUrl, headers = mapOf("Accept" to "application/json"))
+        println("[ManhwaFan] GET chapter API -> HTTP $c, ${body.length} chars")
+        val firstPage = ManhwaFanSource.parseChapterApiPage(body, mangaUrl)
+        val chapters = firstPage.chapters
         println("[ManhwaFan] chapters for '${series.title}': ${chapters.size}; newest = ${chapters.firstOrNull()}; oldest = ${chapters.lastOrNull()}")
         assertTrue("no chapters parsed for ${series.url}", chapters.isNotEmpty())
 
         val chapter = chapters.last()
-        val (pc, page) = get(chapter.url.trimEnd('/') + "/?style=list", referer = mangaUrl)
+        val (pc, page) = get(ManhwaFanSource.chapterPageUrl(chapter.url), referer = mangaUrl)
         val images = ManhwaFanSource.parseChapterImages(Jsoup.parse(page, chapter.url))
         println("[ManhwaFan] chapter '${chapter.name}' HTTP $pc: ${images.size} images, first = ${images.firstOrNull()}")
         assertTrue("no page images parsed", images.isNotEmpty())

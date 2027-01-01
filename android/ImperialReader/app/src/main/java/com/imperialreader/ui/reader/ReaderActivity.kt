@@ -90,6 +90,8 @@ class ReaderActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity() {
     private var restoring = false
     private var chapterTransitionActive = false
     private var loadJob: Job? = null
+    private val chapterNavigationGate = ChapterNavigationGate()
+    private var floatingControlsGesture = false
     private var pendingSaveBitmap: android.graphics.Bitmap? = null
     private var readingRecorder: ReadingSessionRecorder? = null
     private var readerResumed = false
@@ -185,7 +187,7 @@ class ReaderActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity() {
             override fun onDown(e: MotionEvent) = true
 
             override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
-                if (e1 == null || pages.isEmpty() || pageZoomed) return false
+                if (e1 == null || pages.isEmpty() || pageZoomed || chapterNavigationGate.isActive) return false
                 val towardNext = e2.rawY < e1.rawY && !webtoon.canScrollVertically(1) && hasAdjacentChapter(1)
                 val towardPrevious = e2.rawY > e1.rawY && !webtoon.canScrollVertically(-1) && index > 0
                 if (!towardNext && !towardPrevious) return false
@@ -233,8 +235,10 @@ class ReaderActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity() {
         readingRecorder = null
         setEpisodeAudio(null)
         currentChapterId = chapterId
-        loadJob?.cancel()
-        loadJob = lifecycleScope.launch {
+        val previousJob = loadJob
+        loadJob = null
+        previousJob?.cancel()
+        val newJob = lifecycleScope.launch {
             showLoading()
             try {
                 val chapterDao = app.db.chapterDao()
@@ -279,6 +283,10 @@ class ReaderActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity() {
             } catch (e: Exception) {
                 showError(e)
             }
+        }
+        loadJob = newJob
+        newJob.invokeOnCompletion {
+            if (loadJob === newJob) chapterNavigationGate.finish()
         }
     }
 
@@ -399,7 +407,7 @@ class ReaderActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity() {
     // ------------------------------------------------------------------ paging
 
     private fun onPageChanged(position: Int) {
-        if (position < 0 || position >= pages.size) return
+        if (chapterNavigationGate.isActive || position < 0 || position >= pages.size) return
         val previousTrackedPage = lastTrackedPage
         lastTrackedPage = position
         if (previousTrackedPage >= 0 && position > previousTrackedPage) {
@@ -481,18 +489,21 @@ class ReaderActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity() {
     }
 
     private fun nextPage() {
+        if (chapterNavigationGate.isActive) return
         if (pagerMode) {
             if (pager.currentItem >= pages.lastIndex) openAdjacent(1) else pager.setCurrentItem(pager.currentItem + 1, true)
         } else webtoon.smoothScrollBy(0, (webtoon.height * 0.85f).toInt())
     }
 
     private fun prevPage() {
+        if (chapterNavigationGate.isActive) return
         if (pagerMode) {
             if (pager.currentItem <= 0) openAdjacent(-1) else pager.setCurrentItem(pager.currentItem - 1, true)
         } else webtoon.smoothScrollBy(0, -(webtoon.height * 0.85f).toInt())
     }
 
     private fun openAdjacent(delta: Int) {
+        if (!chapterNavigationGate.tryStart()) return
         val navigationTarget = if (delta > 0 && app.prefs.skipDuplicateChaptersAndGaidens) {
             ChapterNavigation.next(chapters, index)
         } else {
@@ -502,6 +513,7 @@ class ReaderActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity() {
             ?: if (delta > 0 && app.prefs.skipDuplicateChaptersAndGaidens) null
             else (index + delta).takeIf { it in chapters.indices }
         if (target == null) {
+            chapterNavigationGate.finish()
             toast(if (delta > 0) "No next chapter" else "No previous chapter")
             return
         }
@@ -521,11 +533,19 @@ class ReaderActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity() {
             loadChapter(targetChapterId, if (delta < 0) Int.MAX_VALUE else 0)
         } else {
             lifecycleScope.launch {
-                skippedIds.toList().chunked(400).forEach { app.db.chapterDao().setRead(it, true) }
-                chapters = chapters.map { chapter ->
-                    if (chapter.id in skippedIds) chapter.copy(read = true) else chapter
+                try {
+                    skippedIds.toList().chunked(400).forEach { app.db.chapterDao().setRead(it, true) }
+                    chapters = chapters.map { chapter ->
+                        if (chapter.id in skippedIds) chapter.copy(read = true) else chapter
+                    }
+                    loadChapter(targetChapterId, 0)
+                } catch (e: CancellationException) {
+                    chapterNavigationGate.finish()
+                    throw e
+                } catch (e: Exception) {
+                    chapterNavigationGate.finish()
+                    showError(e)
                 }
-                loadChapter(targetChapterId, 0)
             }
         }
     }
@@ -540,7 +560,13 @@ class ReaderActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity() {
     // ------------------------------------------------------------------ input
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        gesture.onTouchEvent(ev)
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            floatingControlsGesture = pageAdapter?.isFloatingControlAt(ev.rawX, ev.rawY) == true
+        }
+        if (!floatingControlsGesture) gesture.onTouchEvent(ev)
+        if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+            floatingControlsGesture = false
+        }
         return super.dispatchTouchEvent(ev)
     }
 
@@ -595,6 +621,7 @@ class ReaderActivity : com.imperialreader.ui.theme.ThemedAppCompatActivity() {
         topBar.visibility = v
         bottomBar.visibility = v
         if (app.prefs.fullscreen) applySystemBars(visible)
+        pageAdapter?.refreshFloatingControlPosition()
     }
 
     private fun applySystemBars(visible: Boolean) {

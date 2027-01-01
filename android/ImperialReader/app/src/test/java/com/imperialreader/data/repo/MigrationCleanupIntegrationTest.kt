@@ -42,6 +42,7 @@ class MigrationCleanupIntegrationTest {
     fun setUp() = runBlocking {
         app = RuntimeEnvironment.getApplication() as App
         app.prefs.storageUri = null
+        app.getSharedPreferences("migration_cleanup", 0).edit().clear().commit()
         app.db.readingSessionDao().getAllManga().forEach { app.db.mangaDao().delete(it.id) }
         title = "cleanup-${UUID.randomUUID()}"
         repeat(100) {
@@ -291,9 +292,9 @@ class MigrationCleanupIntegrationTest {
             )
         )
         assertEquals(0, app.prefs.readerModeFor(target.id))
-        MigrationCleanup(app).migrateAndRemove(sourceWithCategory, MigrationDownloads.KEEP) {
-            migratedWithoutDestinationSetting to migratedWithoutDestinationSetting.manga.id
-        }
+        MigrationCleanup(app).retryCleanup(
+            sourceWithCategory, migratedWithoutDestinationSetting.manga.id, MigrationDownloads.KEEP
+        )
         assertFalse(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
     }
 
@@ -706,6 +707,87 @@ class MigrationCleanupIntegrationTest {
         assertFalse(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
         assertTrue(files.none { it.exists() })
         assertTrue(app.db.chapterDao().getAll(source.id).none { it.downloaded })
+    }
+
+    @Test
+    fun pendingCleanupIsDurableAsSoonAsMigrationFavoritesDestination() = runBlocking {
+        val source = entry("original-source", "https://old.example/series")
+        val destination = entry("destination-source", "https://new.example/series")
+        chapter(source)
+        val destinationChapter = chapter(destination)
+        val target = SManga(destination.url, destination.title)
+
+        MangaMigrationManager(app.repo).migrate(
+            from = source,
+            target = target,
+            targetSourceId = destination.source,
+            preparedTarget = MigrationChapterLoader.Snapshot(
+                target,
+                listOf(SChapter(destinationChapter.url, destinationChapter.name, chapterNumber = 1f))
+            )
+        )
+
+        assertTrue(requireNotNull(app.db.mangaDao().getById(source.id)).favorite)
+        assertTrue(requireNotNull(app.db.mangaDao().getById(destination.id)).favorite)
+        assertEquals(
+            destination.id,
+            MigrationCleanup(app).pendingDestination(source, destination.source, target)
+        )
+    }
+
+    @Test
+    fun webNovelMigrationRecordsPendingCleanupBeforeFavoritingDestination() = runBlocking {
+        val source = entry("original-source", "https://old.example/series")
+        val originalChapter = chapter(source)
+        app.db.chapterDao().update(originalChapter.copy(
+            name = "Chapter 1", read = true, bookmark = true, lastPageRead = 4
+        ))
+        val target = BookItem(
+            sourceId = "test-web-novel",
+            sourceName = "Test novel source",
+            id = "https://novel.example/series",
+            title = "Migrated novel",
+            author = null,
+            coverUrl = null,
+            epubUrl = null
+        )
+        val bookSource = object : BookSource {
+            override val id = target.sourceId
+            override val name = target.sourceName
+            override val isWebNovel = true
+            override suspend fun popular(page: Int) = emptyList<BookItem>()
+            override suspend fun search(query: String, page: Int) = emptyList<BookItem>()
+            override suspend fun chapters(item: BookItem) =
+                listOf(NovelChapter("Chapter 1", "https://novel.example/chapter/1"))
+        }
+
+        val result = BookMigrationManager(app.repo) { bookSource }.migrate(source, target)
+        val cleanup = MigrationCleanup(app)
+
+        assertTrue(requireNotNull(app.db.mangaDao().getById(result.manga.id)).favorite)
+        val migratedChapter = app.db.chapterDao().getAll(result.manga.id).single()
+        assertTrue(migratedChapter.read && migratedChapter.bookmark)
+        assertEquals(4, migratedChapter.lastPageRead)
+        assertEquals(
+            result.manga.id,
+            cleanup.pendingDestination(
+                source,
+                target.sourceId,
+                SManga(url = target.id, title = target.title)
+            )
+        )
+    }
+
+    @Test
+    fun duplicateDetectionUsesCanonicalSourceIdentity() = runBlocking {
+        val original = entry("duplicate-source", "https://example.org/series?utm_source=old")
+        val duplicate = entry("duplicate-source", "https://example.org/series", "Duplicate title")
+
+        val pairs = MigrationCleanup(app).duplicatePairs()
+
+        assertTrue(pairs.any {
+            setOf(it.original.id, it.duplicate.id) == setOf(original.id, duplicate.id)
+        })
     }
 
     @Test

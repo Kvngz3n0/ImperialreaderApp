@@ -11,7 +11,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.zip.ZipInputStream
 
-/** CBZ/ZIP, CBT/TAR and CBR/RAR (RAR 2.x–4.x) reading. */
+/** CBZ/ZIP, CBT/TAR and CBR/RAR (RAR 2.x–5.x) reading. */
 object Archives {
 
     enum class Kind { ZIP, TAR, RAR, UNKNOWN }
@@ -24,9 +24,6 @@ object Archives {
         if (read >= 4) {
             if (head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte()) return Kind.ZIP
             if (head[0] == 'R'.code.toByte() && head[1] == 'a'.code.toByte() && head[2] == 'r'.code.toByte() && head[3] == '!'.code.toByte()) {
-                if (read >= 7 && head[6] == 1.toByte()) {
-                    throw IOException("This is a RAR5 archive, which can't be read yet. Re-save it as CBZ (or RAR4) and rescan.")
-                }
                 return Kind.RAR
             }
         }
@@ -68,7 +65,9 @@ object Archives {
                 }
             }
             Kind.RAR -> withRar(ctx, doc) { archive ->
-                for (h in imageHeaders(archive)) File(dir, flat(h.fileName)).outputStream().use { archive.extractFile(h, it) }
+                val headers = imageHeaders(archive)
+                if (headers.isEmpty()) throw IOException("No readable image pages found in the CBR/RAR archive")
+                for (h in headers) File(dir, flat(h.fileName)).outputStream().use { archive.extractFile(h, it) }
             }
             Kind.TAR -> extractTar(ctx, doc, dir)
             Kind.UNKNOWN -> throw IOException("Unsupported archive type")
@@ -184,6 +183,12 @@ object Archives {
     private fun imageHeaders(archive: Archive): List<FileHeader> =
         archive.fileHeaders.filter { !it.isDirectory && !skip(it.fileName) }
             .sortedWith(compareBy(NaturalOrder) { it.fileName })
+
+    internal fun sortedExtractedImages(dir: File): List<File> =
+        dir.listFiles()
+            ?.filter { it.isFile && (isImageName(it.name) || LocalArtworkPreview.supports(it.name)) }
+            ?.sortedWith(compareBy(NaturalOrder) { it.name })
+            ?: emptyList()
 
     private fun openStream(ctx: Context, doc: DocumentFile) =
         ctx.contentResolver.openInputStream(doc.uri) ?: throw IOException("Cannot open ${doc.name}")

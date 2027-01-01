@@ -4,7 +4,7 @@ Imperial Reader is an Android reader for manga, manhwa, comics, EPUBs, and web n
 
 The [V18 APK on the V9 release](https://github.com/Kvngz3n0/ImperialreaderApp/releases/tag/V9) has version code 28. This branch builds on V18 source with version code 29 and supports Android 8.0 / API 26 and later. That source includes theme settings in backup/restore, a persistent retryable download queue, HLS subtitle sidecars, and refreshed MangaHot, MangaTown, ManhwaHub, Wattpad, and E-Hentai handling. Updates require the same signing certificate; do not uninstall without first backing up app data.
 
-This maintenance branch prepares V18.1 (version code 37), not yet released. It preserves the V18 package ID and signing workflow, and backports reversible chapter swipes, chapter-state protection, faster history queries, background download deletion, and Madara and MangaTown pagination fixes. Its updater selects the V18 APK asset rather than a V19 asset. Device verification is still required.
+This maintenance branch prepares V18.2 (version code 38), not yet released. It preserves the V18 package ID and signing workflow and includes the sharing, migration, library-layout, and reader fixes described below. Device verification is still required.
 
 The V19 MegaPlay WebVTT subtitle discovery and sidecar download changes are also backported for Anikoto and AnimePahe. Available captions can be selected with the native player subtitle control; AnimePahe's online WebView player has separate controls. Existing downloads without sidecars must be deleted and downloaded again; playback and provider availability still need device verification.
 
@@ -28,6 +28,8 @@ The V19 MegaPlay WebVTT subtitle discovery and sidecar download changes are also
 - Select multiple entries to change categories, remove entries, or review and run compatible bulk migrations. Manga, web novels, and catalog-backed book entries use separate migration/import paths.
 - Mass migration suggests only unambiguous high-confidence title matches; review possible matches manually. Chapter review fetches independent sources concurrently, reuses recent lists for two minutes, and leaves duplicate or uncertain chapter matches unmatched. Retries skip entries already migrated in the current screen.
 - Manga migrations match chapters and transfer read/bookmark/progress/history without creating duplicate destinations or chapters. Replacing a manga entry verifies the transfer before removing the original and lets you keep or delete its downloads; interrupted cleanup can be retried.
+- Library layout can be switched between grid and list. Optional per-category refresh affects only a manually refreshed category; scheduled and Updates-screen refreshes still cover the full library.
+- Sharing supports metadata QR/manual codes, portable packages, and authenticated encrypted device transfers. Device transfers can use the current Wi-Fi or create a temporary hotspot; interrupted migrations and detected duplicate entries are surfaced for recovery.
 - Refresh chapter lists or update the library for newly published chapters.
 
 ### Readers and downloads
@@ -44,7 +46,7 @@ The V19 MegaPlay WebVTT subtitle discovery and sidecar download changes are also
 ### Local files and backups
 
 - Scan `local/<Title>/` folders containing image chapters, CBZ/ZIP/CBR/RAR archives, PDF, EPUB, PSD, PSB, and CLIP files.
-- PSD/PSB and CLIP pages and covers use available embedded previews or supported image decoding. RAR 2–4 is supported; RAR5 is not.
+- PSD/PSB and CLIP pages and covers use available embedded previews or supported image decoding. CBR/RAR archives from RAR 2 through RAR5 are supported.
 - Choose a storage folder for local files and downloads. Refresh the local scan after editing files outside the app.
 - Export and restore JSON backups containing library and reading data. Restore merges with the current library and reports progress in an Android notification.
 - Create automatic backups and configure their schedule in **More** and **Settings**.
@@ -62,6 +64,8 @@ The V19 MegaPlay WebVTT subtitle discovery and sidecar download changes are also
 2. Open **Browse** to find a source or book catalog. Add titles to the Library to track reading and updates.
 3. Optionally choose **More → Storage folder** and **More → Scan local library** to add files from device storage.
 4. Open **More → Settings** to customize reading, appearance, and refresh behavior.
+
+Temporary-hotspot transfers should be tested on two physical Android 10+ devices. Test a transfer with both devices on different networks and with the sender offline, grant/deny nearby-device (Android 13+) or location (Android 10–12) permission, accept/decline the receiver's Wi-Fi join prompt, verify transfer integrity, and confirm the receiver's previous network is restored after success and cancellation. The receiver may temporarily lose internet while joined to the sender's local-only hotspot; Android 8–9 receivers can use same-Wi-Fi transfers only.
 
 ## Build from source
 

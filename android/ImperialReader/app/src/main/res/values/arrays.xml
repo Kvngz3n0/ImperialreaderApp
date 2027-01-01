@@ -22,6 +22,14 @@
         <item>4</item>
         <item>5</item>
     </string-array>
+    <string-array name="library_layout_names">
+        <item>Grid</item>
+        <item>List</item>
+    </string-array>
+    <string-array name="library_layout_values">
+        <item>grid</item>
+        <item>list</item>
+    </string-array>
     <string-array name="download_concurrency_names">
         <item>1 chapter at a time</item>
         <item>2 chapters at a time</item>

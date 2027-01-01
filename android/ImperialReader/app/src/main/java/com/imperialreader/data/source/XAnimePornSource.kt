@@ -95,10 +95,10 @@ class XAnimePornSource : AnimeHttpSource() {
         val request = Request.Builder().url(url).header("Referer", referer).build()
         client.await(request).use { response ->
             if (!response.isSuccessful) throw IOException("XAnimePorn video returned HTTP ${response.code}")
-            val finalUrl = response.request.url.toString()
-            val uri = URI(finalUrl)
-            if (uri.scheme != "https" || uri.host != "download.xanimeporn.com" ||
-                !uri.path.endsWith(".mp4", ignoreCase = true) ||
+            val finalHttpUrl = response.request.url
+            val finalUrl = finalHttpUrl.toString()
+            if (finalHttpUrl.scheme != "https" || finalHttpUrl.host != "download.xanimeporn.com" ||
+                !finalHttpUrl.encodedPath.endsWith(".mp4", ignoreCase = true) ||
                 response.header("Content-Type").orEmpty().substringBefore(';') != "video/mp4"
             ) throw IOException("XAnimePorn did not return a direct MP4")
             return ChapterPages(listOf(finalUrl), mapOf("Referer" to referer))

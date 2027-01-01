@@ -3,8 +3,12 @@ package com.imperialreader.ui.reader
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaFormat
@@ -17,6 +21,7 @@ import android.view.SurfaceHolder
 import android.view.View
 import android.view.ViewGroup
 import android.view.Gravity
+import android.view.ViewConfiguration
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -26,6 +31,8 @@ import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.VideoView
 import androidx.recyclerview.widget.RecyclerView
+import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.DrawableCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -34,6 +41,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -47,6 +55,8 @@ import com.imperialreader.R
 import com.imperialreader.data.source.MangaFirePageTransform
 import com.imperialreader.util.dp
 import com.imperialreader.util.app
+import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 
 internal fun missingVideoTrack(trackTypes: List<Int>): Boolean =
@@ -232,6 +242,7 @@ class PageAdapter(
 ) : RecyclerView.Adapter<PageAdapter.VH>() {
 
     private val enhancedVideoControls = sourceId in setOf("sfmcompile_club", "rule34_world", "pawchive_pw", "rule34video", "rule34_tube", "miohentai_com")
+    private val floatingVideoControls = sourceId in setOf("sfmcompile_club", "rule34_world", "pawchive_pw", "rule34_tube")
     private val boundImages = mutableMapOf<Int, ZoomablePageImageView>()
     private val boundHolders = mutableMapOf<Int, VH>()
     private var activePage = 0
@@ -272,9 +283,38 @@ class PageAdapter(
         var bottomBarVisibility = View.GONE
         var nextChapterPromptVisibility = View.GONE
         var systemBarsVisible = false
+        var floatingHideRunnable: Runnable? = null
+        var floatingLayoutListener: View.OnLayoutChangeListener? = null
+        var floatingLastTapAt = 0L
+        var floatingAnimationGeneration = 0
+        var floatingDragging = false
+        var floatingTouchDownX = 0f
+        var floatingTouchDownY = 0f
+        var floatingTouchStartX = 0f
+        var floatingTouchStartY = 0f
     }
 
     override fun getItemCount() = pages.size
+
+    fun isFloatingControlAt(rawX: Float, rawY: Float): Boolean {
+        if (!floatingVideoControls) return false
+        return boundHolders.values.any { holder ->
+            listOf(holder.videoControlsButton, holder.videoControlBar).any viewLoop@{ view ->
+                if (view.visibility != View.VISIBLE) return@viewLoop false
+                val bounds = Rect()
+                view.getGlobalVisibleRect(bounds) && bounds.contains(rawX.toInt(), rawY.toInt())
+            }
+        }
+    }
+
+    fun refreshFloatingControlPosition() {
+        if (!floatingVideoControls) return
+        boundHolders[activePage]?.let { holder ->
+            if (holder.videoControlsButton.visibility == View.VISIBLE && !holder.floatingDragging) {
+                restoreFloatingControlPosition(holder)
+            }
+        }
+    }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
         val ctx = parent.context
@@ -452,6 +492,7 @@ class PageAdapter(
         )
     }
 
+    @UnstableApi
     override fun onBindViewHolder(h: VH, position: Int) {
         h.image.resetZoom()
         boundHolders[position] = h
@@ -466,6 +507,7 @@ class PageAdapter(
             boundHolders[previous]?.let { holder ->
                 exitFullScreen(holder)
                 setVideoPageLayout(holder, false)
+                if (floatingVideoControls) clearFloatingControls(holder)
                 holder.video.stopPlayback()
                 releasePawchivePlayer(holder)
                 holder.video.visibility = View.GONE
@@ -508,6 +550,7 @@ class PageAdapter(
         }
     }
 
+    @UnstableApi
     private fun load(h: VH, position: Int) {
         val url = pages[position]
         boundImages.entries.removeAll { it.value === h.image }
@@ -517,6 +560,7 @@ class PageAdapter(
         if (isVideoPage(h.root.context, url) && position != activePage) {
             exitFullScreen(h)
             setVideoPageLayout(h, false)
+            if (floatingVideoControls) clearFloatingControls(h)
             h.video.stopPlayback()
             releasePawchivePlayer(h)
             h.video.setOnPreparedListener(null)
@@ -551,10 +595,10 @@ class PageAdapter(
             h.video.visibility = View.VISIBLE
             h.video.setMediaController(if (enhancedVideoControls) null else h.mediaController)
             h.videoControlsButton.visibility = if (enhancedVideoControls) View.GONE else View.VISIBLE
-            h.videoControlBar.visibility = if (enhancedVideoControls) View.VISIBLE else View.GONE
+            h.videoControlBar.visibility =
+                if (enhancedVideoControls && !floatingVideoControls) View.VISIBLE else View.GONE
             h.fullScreenButton.visibility = View.VISIBLE
-            h.fullScreenButton.text = "FULL SCREEN"
-            h.fullScreenButton.contentDescription = "Enter full screen video"
+            setFullscreenButtonState(h, false)
             h.fullScreenButton.setOnClickListener { toggleFullScreen(h) }
             h.videoControlsButton.text = "VIDEO  |  TAP FOR CONTROLS"
             h.videoControlsButton.contentDescription = "Video. Tap to show playback controls"
@@ -569,10 +613,15 @@ class PageAdapter(
                     h.videoControlsButton.contentDescription = "Video. Tap to hide playback controls"
                 }
             }
+            if (floatingVideoControls) setupFloatingControls(h)
             h.video.setOnClickListener {
                 if (enhancedVideoControls) {
-                    h.videoControlBar.visibility =
-                        if (h.videoControlBar.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                    if (floatingVideoControls) {
+                        setFloatingControlsExpanded(h, h.videoControlBar.visibility != View.VISIBLE)
+                    } else {
+                        h.videoControlBar.visibility =
+                            if (h.videoControlBar.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                    }
                     return@setOnClickListener
                 }
                 if (!h.mediaController.isShowing) {
@@ -594,9 +643,8 @@ class PageAdapter(
                 player.isLooping = !isStreamUrl(url)
                 if (enhancedVideoControls) {
                     h.playbackSpeed = 1f
-                    h.speedButton.text = "1x"
-                    h.playPauseButton.text = "Pause"
-                    h.playPauseButton.contentDescription = "Pause video"
+                    setSpeedButtonState(h)
+                    setPlayPauseButtonState(h, isPlaying = true)
                     updateControlPosition(h)
                     startControlUpdates(h, position)
                     h.mediaPlayer = player
@@ -630,8 +678,7 @@ class PageAdapter(
                     if (missingVideoTrack(tracks.map { it.trackType })) {
                         Log.w("PawchiveVideo", "No video track reported by the platform player")
                         h.video.pause()
-                        h.playPauseButton.text = "Play"
-                        h.playPauseButton.contentDescription = "Play video"
+                        setPlayPauseButtonState(h, isPlaying = false)
                         h.error.text = "No video track was detected.\nTap to retry"
                         h.error.visibility = View.VISIBLE
                         h.error.setOnClickListener { load(h, position) }
@@ -668,6 +715,7 @@ class PageAdapter(
         releasePawchivePlayer(h)
         exitFullScreen(h)
         setVideoPageLayout(h, false)
+        if (floatingVideoControls) clearFloatingControls(h)
         h.video.stopPlayback()
         h.video.setOnPreparedListener(null)
         h.video.setOnErrorListener(null)
@@ -747,13 +795,11 @@ class PageAdapter(
             val exo = holder.exoPlayer
             if (exo?.isPlaying ?: holder.video.isPlaying) {
                 holder.exoPlayer?.pause() ?: holder.video.pause()
-                holder.playPauseButton.text = "Play"
-                holder.playPauseButton.contentDescription = "Play video"
+                setPlayPauseButtonState(holder, isPlaying = false)
             } else {
                 if (exo?.playbackState == Player.STATE_ENDED) exo.seekTo(0L)
                 holder.exoPlayer?.play() ?: holder.video.start()
-                holder.playPauseButton.text = "Pause"
-                holder.playPauseButton.contentDescription = "Pause video"
+                setPlayPauseButtonState(holder, isPlaying = true)
             }
         }
         holder.speedButton.setOnClickListener {
@@ -773,7 +819,7 @@ class PageAdapter(
                     exoPlayer?.pause() ?: holder.video.pause()
                 }
                 holder.playbackSpeed = next
-                holder.speedButton.text = "${next}x"
+                setSpeedButtonState(holder, "${next}x")
             } catch (e: IllegalArgumentException) {
                 android.widget.Toast.makeText(holder.root.context, "Playback speed is not supported", android.widget.Toast.LENGTH_SHORT).show()
             }
@@ -786,8 +832,13 @@ class PageAdapter(
                 }
             }
 
-            override fun onStartTrackingTouch(seekBar: SeekBar) = Unit
-            override fun onStopTrackingTouch(seekBar: SeekBar) = Unit
+            override fun onStartTrackingTouch(seekBar: SeekBar) {
+                if (floatingVideoControls) cancelFloatingAutoHide(holder)
+            }
+
+            override fun onStopTrackingTouch(seekBar: SeekBar) {
+                if (floatingVideoControls) scheduleFloatingAutoHide(holder)
+            }
         })
     }
 
@@ -842,6 +893,7 @@ class PageAdapter(
         holder.pawchivePlayerView?.visibility = View.GONE
     }
 
+    @UnstableApi
     private fun loadPawchiveVideo(holder: VH, position: Int, url: String) {
         releasePawchivePlayer(holder)
         holder.video.stopPlayback()
@@ -852,22 +904,25 @@ class PageAdapter(
         holder.image.load(null)
         holder.image.visibility = View.GONE
         holder.videoControlsButton.visibility = View.GONE
-        holder.videoControlBar.visibility = View.VISIBLE
+        holder.videoControlBar.visibility = if (floatingVideoControls) View.GONE else View.VISIBLE
         holder.fullScreenButton.visibility = View.VISIBLE
-        holder.fullScreenButton.text = "FULL SCREEN"
-        holder.fullScreenButton.contentDescription = "Enter full screen video"
+        setFullscreenButtonState(holder, false)
         holder.fullScreenButton.setOnClickListener { toggleFullScreen(holder) }
         holder.pawchivePlayerView?.visibility = View.VISIBLE
+        if (floatingVideoControls) setupFloatingControls(holder)
         holder.pawchivePlayerView?.setOnClickListener {
-            holder.videoControlBar.visibility =
-                if (holder.videoControlBar.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            if (floatingVideoControls) {
+                setFloatingControlsExpanded(holder, holder.videoControlBar.visibility != View.VISIBLE)
+            } else {
+                holder.videoControlBar.visibility =
+                    if (holder.videoControlBar.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            }
         }
         holder.playbackSpeed = 1f
         holder.pawchiveVideoTrackUnavailable = false
-        holder.speedButton.text = "1x"
-        holder.playPauseButton.text = "Pause"
+        setSpeedButtonState(holder)
+        setPlayPauseButtonState(holder, isPlaying = true)
         holder.playPauseButton.isEnabled = true
-        holder.playPauseButton.contentDescription = "Pause video"
         configureVideoControls(holder)
 
         val context = holder.root.context
@@ -902,8 +957,7 @@ class PageAdapter(
                         if (!hasSupportedVideoTrack(player)) {
                             holder.pawchiveVideoTrackUnavailable = true
                             player.pause()
-                            holder.playPauseButton.text = "Audio only"
-                            holder.playPauseButton.contentDescription = "No supported video track"
+                            setPlayPauseButtonState(holder, isPlaying = false, description = "No supported video track")
                             holder.playPauseButton.isEnabled = false
                             holder.error.text = "This Pawchive file has no supported video track."
                             holder.error.visibility = View.VISIBLE
@@ -926,15 +980,19 @@ class PageAdapter(
                             holder.root.postDelayed(timeout, PAWCHIVE_FIRST_FRAME_TIMEOUT_MS)
                         }
                     }
-                    Player.STATE_ENDED -> holder.playPauseButton.text = "Replay"
+                    Player.STATE_ENDED -> setPlayPauseButtonState(
+                        holder,
+                        isPlaying = false,
+                        label = "Replay",
+                        description = "Replay video"
+                    )
                 }
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (holder.bindingAdapterPosition != position) return
                 if (holder.pawchiveVideoTrackUnavailable) return
-                holder.playPauseButton.text = if (isPlaying) "Pause" else "Play"
-                holder.playPauseButton.contentDescription = if (isPlaying) "Pause video" else "Play video"
+                setPlayPauseButtonState(holder, isPlaying)
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -950,6 +1008,424 @@ class PageAdapter(
         player.playWhenReady = true
     }
 
+    private fun setupFloatingControls(holder: VH) {
+        val context = holder.root.context
+        val buttonSize = context.dp(FLOATING_CONTROL_SIZE_DP)
+        val controlButtonSize = context.dp(FLOATING_PANEL_BUTTON_DP)
+        val row = holder.videoControlBar.getChildAt(1) as? LinearLayout ?: return
+        if (holder.fullScreenButton.parent !== row) {
+            (holder.fullScreenButton.parent as? ViewGroup)?.removeView(holder.fullScreenButton)
+            row.addView(holder.fullScreenButton, LinearLayout.LayoutParams(controlButtonSize, controlButtonSize))
+        }
+
+        holder.videoControlsButton.layoutParams = FrameLayout.LayoutParams(
+            buttonSize, buttonSize, Gravity.TOP or Gravity.LEFT
+        )
+        holder.videoControlBar.layoutParams = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.LEFT
+        )
+        holder.videoControlBar.background = roundedControlBackground(context, isCircle = false)
+        holder.videoControlBar.setPadding(context.dp(8), context.dp(6), context.dp(8), context.dp(6))
+        holder.videoControlBar.isClickable = true
+        holder.videoControlBar.setOnTouchListener { _, event ->
+            observeFloatingPanelTouch(holder, event)
+            false
+        }
+
+        val infoRow = holder.videoControlBar.getChildAt(0) as? LinearLayout
+        infoRow?.gravity = Gravity.CENTER_VERTICAL
+        infoRow?.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        holder.seekBar.layoutParams = LinearLayout.LayoutParams(context.dp(112), context.dp(32))
+        holder.seekBar.setPadding(0, 0, 0, 0)
+        holder.seekBar.progressTintList = ColorStateList.valueOf(Color.WHITE)
+        holder.seekBar.thumbTintList = ColorStateList.valueOf(Color.WHITE)
+        holder.seekBar.progressBackgroundTintList = ColorStateList.valueOf(0x88FFFFFF.toInt())
+        holder.timeLabel.minWidth = context.dp(72)
+        holder.timeLabel.setTextColor(Color.WHITE)
+        holder.timeLabel.textSize = 11f
+        holder.timeLabel.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, context.dp(32)
+        )
+
+        row.gravity = Gravity.CENTER
+        row.setPadding(0, context.dp(4), 0, 0)
+        listOf(
+            holder.rewindButton to R.drawable.ic_skip_previous,
+            holder.playPauseButton to R.drawable.ic_video_pause,
+            holder.forwardButton to R.drawable.ic_skip_next,
+            holder.speedButton to R.drawable.ic_video_speed,
+            holder.fullScreenButton to R.drawable.ic_video_fullscreen
+        ).forEachIndexed { index, (button, icon) ->
+            styleFloatingButton(button, controlButtonSize, icon)
+            button.layoutParams = LinearLayout.LayoutParams(controlButtonSize, controlButtonSize).apply {
+                if (index > 0) marginStart = context.dp(2)
+            }
+            button.setOnTouchListener { _, event ->
+                observeFloatingPanelTouch(holder, event)
+                false
+            }
+        }
+
+        holder.videoControlsButton.apply {
+            text = ""
+            minWidth = buttonSize
+            minHeight = buttonSize
+            setPadding(0, 0, 0, 0)
+            gravity = Gravity.CENTER
+            background = roundedControlBackground(context, isCircle = true)
+            layoutParams = FrameLayout.LayoutParams(buttonSize, buttonSize, Gravity.TOP or Gravity.LEFT)
+        }
+        setFloatingIcon(holder.videoControlsButton, R.drawable.ic_video_controls, "Show playback controls")
+        holder.videoControlsButton.setOnClickListener {
+            setFloatingControlsExpanded(holder, holder.videoControlBar.visibility != View.VISIBLE)
+        }
+        holder.videoControlsButton.setOnTouchListener { view, event ->
+            val slop = ViewConfiguration.get(context).scaledTouchSlop
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    holder.floatingAnimationGeneration++
+                    view.animate().cancel()
+                    cancelFloatingAutoHide(holder)
+                    holder.floatingDragging = false
+                    holder.floatingTouchDownX = event.rawX
+                    holder.floatingTouchDownY = event.rawY
+                    holder.floatingTouchStartX = view.x
+                    holder.floatingTouchStartY = view.y
+                    view.parent?.requestDisallowInterceptTouchEvent(true)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - holder.floatingTouchDownX
+                    val dy = event.rawY - holder.floatingTouchDownY
+                    if (!holder.floatingDragging && (abs(dx) > slop || abs(dy) > slop)) {
+                        holder.floatingDragging = true
+                        holder.floatingLastTapAt = 0L
+                    }
+                    if (holder.floatingDragging) {
+                        val bounds = floatingBounds(holder, buttonSize, buttonSize)
+                        val point = clampFloatingControlPoint(
+                            FloatingControlPoint(
+                                (holder.floatingTouchStartX + dx).toInt(),
+                                (holder.floatingTouchStartY + dy).toInt()
+                            ),
+                            bounds
+                        )
+                        view.x = point.x.toFloat()
+                        view.y = point.y.toFloat()
+                        positionFloatingPanel(holder)
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    view.parent?.requestDisallowInterceptTouchEvent(false)
+                    if (holder.floatingDragging) {
+                        finishFloatingDrag(holder)
+                    } else {
+                        val now = android.os.SystemClock.uptimeMillis()
+                        if (now - holder.floatingLastTapAt <= ViewConfiguration.getDoubleTapTimeout()) {
+                            holder.floatingLastTapAt = 0L
+                            resetFloatingControlPosition(holder)
+                        } else {
+                            holder.floatingLastTapAt = now
+                            view.performClick()
+                        }
+                        if (holder.videoControlBar.visibility == View.VISIBLE) scheduleFloatingAutoHide(holder)
+                    }
+                    holder.floatingDragging = false
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    view.parent?.requestDisallowInterceptTouchEvent(false)
+                    if (holder.floatingDragging) finishFloatingDrag(holder)
+                    holder.floatingDragging = false
+                }
+            }
+            true
+        }
+        holder.floatingLayoutListener?.let(holder.root::removeOnLayoutChangeListener)
+        val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, oldLeft, oldTop, oldRight, oldBottom ->
+            if ((holder.root.width != oldRight - oldLeft || holder.root.height != oldBottom - oldTop) &&
+                holder.videoControlsButton.visibility == View.VISIBLE && !holder.floatingDragging
+            ) {
+                holder.root.post { restoreFloatingControlPosition(holder) }
+            }
+        }
+        holder.floatingLayoutListener = layoutListener
+        holder.root.addOnLayoutChangeListener(layoutListener)
+        ViewCompat.setOnApplyWindowInsetsListener(holder.root) { _, insets ->
+            holder.root.post {
+                if (holder.videoControlsButton.visibility == View.VISIBLE && !holder.floatingDragging) {
+                    restoreFloatingControlPosition(holder)
+                }
+            }
+            insets
+        }
+        ViewCompat.requestApplyInsets(holder.root)
+        setFloatingControlsExpanded(holder, false)
+        holder.root.post {
+            if (holder.videoControlsButton.visibility == View.VISIBLE) restoreFloatingControlPosition(holder)
+        }
+    }
+
+    private fun setFloatingControlsExpanded(holder: VH, expanded: Boolean) {
+        holder.videoControlBar.visibility = if (expanded) View.VISIBLE else View.GONE
+        holder.videoControlsButton.visibility = View.VISIBLE
+        setFloatingIcon(
+            holder.videoControlsButton,
+            if (expanded) R.drawable.ic_close else R.drawable.ic_video_controls,
+            if (expanded) "Hide playback controls" else "Show playback controls"
+        )
+        holder.videoControlsButton.bringToFront()
+        if (expanded) {
+            holder.root.post {
+                if (holder.videoControlBar.visibility == View.VISIBLE) {
+                    positionFloatingPanel(holder)
+                    scheduleFloatingAutoHide(holder)
+                }
+            }
+        } else {
+            cancelFloatingAutoHide(holder)
+        }
+    }
+
+    private fun styleFloatingButton(button: TextView, size: Int, icon: Int) {
+        button.text = ""
+        button.minWidth = size
+        button.minHeight = size
+        button.gravity = Gravity.CENTER
+        button.setPadding(0, 0, 0, 0)
+        button.background = roundedControlBackground(button.context, isCircle = true)
+        button.isAllCaps = false
+        setFloatingIcon(button, icon, button.contentDescription?.toString().orEmpty())
+    }
+
+    private fun setFloatingIcon(button: TextView, icon: Int, description: String) {
+        val drawable = ContextCompat.getDrawable(button.context, icon)?.mutate()
+        drawable?.let { DrawableCompat.setTint(it, Color.WHITE) }
+        button.text = ""
+        button.setCompoundDrawablesWithIntrinsicBounds(drawable, null, null, null)
+        button.compoundDrawablePadding = 0
+        button.contentDescription = description
+    }
+
+    private fun setPlayPauseButtonState(
+        holder: VH,
+        isPlaying: Boolean,
+        label: String = if (isPlaying) "Pause" else "Play",
+        description: String = if (isPlaying) "Pause video" else "Play video"
+    ) {
+        if (floatingVideoControls) {
+            setFloatingIcon(holder.playPauseButton, if (isPlaying) R.drawable.ic_video_pause else R.drawable.ic_video_play, description)
+        } else {
+            holder.playPauseButton.text = label
+            holder.playPauseButton.contentDescription = description
+        }
+    }
+
+    private fun setSpeedButtonState(holder: VH, label: String = "1x") {
+        if (floatingVideoControls) {
+            setFloatingIcon(holder.speedButton, R.drawable.ic_video_speed, "Playback speed: $label")
+        } else {
+            holder.speedButton.text = label
+        }
+    }
+
+    private fun setFullscreenButtonState(holder: VH, isFullscreen: Boolean) {
+        if (floatingVideoControls) {
+            setFloatingIcon(
+                holder.fullScreenButton,
+                if (isFullscreen) R.drawable.ic_video_fullscreen_exit else R.drawable.ic_video_fullscreen,
+                if (isFullscreen) "Exit full screen video" else "Enter full screen video"
+            )
+        } else {
+            holder.fullScreenButton.text = if (isFullscreen) "EXIT FULL SCREEN" else "FULL SCREEN"
+            holder.fullScreenButton.contentDescription =
+                if (isFullscreen) "Exit full screen video" else "Enter full screen video"
+        }
+    }
+
+    private fun roundedControlBackground(context: Context, isCircle: Boolean): GradientDrawable =
+        GradientDrawable().apply {
+            shape = if (isCircle) GradientDrawable.OVAL else GradientDrawable.RECTANGLE
+            setColor(if (isCircle) 0xCC101010.toInt() else 0xDD101010.toInt())
+            cornerRadius = context.dp(16).toFloat()
+            setStroke(context.dp(1), 0x99FFFFFF.toInt())
+        }
+
+    private fun floatingBounds(holder: VH, width: Int, height: Int): FloatingControlBounds {
+        val root = holder.root
+        val insets = ViewCompat.getRootWindowInsets(root)?.let { windowInsets ->
+            val bars = windowInsets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars())
+            val cutout = windowInsets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            FloatingControlInsets(
+                left = max(bars.left, cutout.left),
+                top = max(bars.top, cutout.top),
+                right = max(bars.right, cutout.right),
+                bottom = max(bars.bottom, cutout.bottom)
+            )
+        } ?: FloatingControlInsets()
+        val activity = root.context.findActivity()
+        val topBar = activity?.findViewById<View>(R.id.readerTop)
+        val bottomBar = activity?.findViewById<View>(R.id.readerBottom)
+        return floatingControlBounds(
+            root.width, root.height, width, height, insets,
+            topBar?.takeIf { it.visibility == View.VISIBLE }?.height ?: 0,
+            bottomBar?.takeIf { it.visibility == View.VISIBLE }?.height ?: 0,
+            root.context.dp(FLOATING_CONTROL_MARGIN_DP)
+        )
+    }
+
+    private fun floatingPreferenceKeys(holder: VH): Pair<String, String> {
+        val orientation = if (
+            holder.root.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        ) "landscape" else "portrait"
+        return "floating_video_controls_${orientation}_x" to "floating_video_controls_${orientation}_y"
+    }
+
+    private fun restoreFloatingControlPosition(holder: VH) {
+        val root = holder.root
+        if (root.width <= 0 || root.height <= 0) return
+        val button = holder.videoControlsButton
+        val bounds = floatingBounds(holder, button.width.takeIf { it > 0 } ?: root.context.dp(FLOATING_CONTROL_SIZE_DP),
+            button.height.takeIf { it > 0 } ?: root.context.dp(FLOATING_CONTROL_SIZE_DP))
+        val (xKey, yKey) = floatingPreferenceKeys(holder)
+        val prefs = root.context.app.prefs.sp
+        val point = if (prefs.contains(xKey) && prefs.contains(yKey)) {
+            floatingControlPoint(
+                FloatingControlFractions(prefs.getFloat(xKey, 1f), prefs.getFloat(yKey, 0.5f)),
+                root.width, root.height, bounds
+            )
+        } else {
+            FloatingControlPoint(bounds.maxX, (bounds.minY + bounds.maxY) / 2)
+        }
+        holder.floatingAnimationGeneration++
+        button.animate().cancel()
+        button.x = point.x.toFloat()
+        button.y = point.y.toFloat()
+        positionFloatingPanel(holder)
+    }
+
+    private fun saveFloatingControlPosition(holder: VH) {
+        if (holder.root.width <= 0 || holder.root.height <= 0) return
+        val button = holder.videoControlsButton
+        val fractions = floatingControlFractions(
+            FloatingControlPoint(button.x.toInt(), button.y.toInt()),
+            holder.root.width, holder.root.height
+        )
+        val (xKey, yKey) = floatingPreferenceKeys(holder)
+        holder.root.context.app.prefs.sp.edit()
+            .putFloat(xKey, fractions.x)
+            .putFloat(yKey, fractions.y)
+            .apply()
+    }
+
+    private fun resetFloatingControlPosition(holder: VH) {
+        val prefs = holder.root.context.app.prefs.sp
+        prefs.edit()
+            .remove("floating_video_controls_portrait_x")
+            .remove("floating_video_controls_portrait_y")
+            .remove("floating_video_controls_landscape_x")
+            .remove("floating_video_controls_landscape_y")
+            .apply()
+        setFloatingControlsExpanded(holder, false)
+        restoreFloatingControlPosition(holder)
+    }
+
+    private fun finishFloatingDrag(holder: VH) {
+        val button = holder.videoControlsButton
+        val bounds = floatingBounds(holder, button.width, button.height)
+        val snapped = snapFloatingControlToEdge(
+            FloatingControlPoint(button.x.toInt(), button.y.toInt()), bounds
+        )
+        val generation = ++holder.floatingAnimationGeneration
+        button.animate().cancel()
+        button.animate()
+            .x(snapped.x.toFloat())
+            .y(snapped.y.toFloat())
+            .setDuration(FLOATING_SNAP_DURATION_MS)
+            .setUpdateListener { positionFloatingPanel(holder) }
+            .withEndAction {
+                button.animate().setUpdateListener(null)
+                if (generation == holder.floatingAnimationGeneration &&
+                    holder.bindingAdapterPosition != RecyclerView.NO_POSITION
+                ) {
+                    positionFloatingPanel(holder)
+                    saveFloatingControlPosition(holder)
+                }
+            }
+            .start()
+    }
+
+    private fun positionFloatingPanel(holder: VH) {
+        val root = holder.root
+        val panel = holder.videoControlBar
+        val button = holder.videoControlsButton
+        if (panel.visibility != View.VISIBLE || root.width <= 0 || root.height <= 0) return
+        val margin = root.context.dp(FLOATING_CONTROL_MARGIN_DP)
+        val insets = floatingBounds(holder, 0, 0)
+        val maxPanelWidth = (insets.maxX - insets.minX).coerceAtLeast(0)
+        val maxPanelHeight = (insets.maxY - insets.minY).coerceAtLeast(0)
+        panel.measure(
+            View.MeasureSpec.makeMeasureSpec(maxPanelWidth, View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(maxPanelHeight, View.MeasureSpec.AT_MOST)
+        )
+        val panelWidth = panel.measuredWidth
+        val panelHeight = panel.measuredHeight
+        val bounds = floatingBounds(holder, panelWidth, panelHeight)
+        val opensLeft = button.x + button.width / 2f >= root.width / 2f
+        val requestedX = if (opensLeft) button.x.toInt() - panelWidth - margin
+        else button.x.toInt() + button.width + margin
+        val requestedY = button.y.toInt() + (button.height - panelHeight) / 2
+        panel.x = requestedX.coerceIn(bounds.minX, bounds.maxX).toFloat()
+        panel.y = requestedY.coerceIn(bounds.minY, bounds.maxY).toFloat()
+    }
+
+    private fun cancelFloatingAutoHide(holder: VH) {
+        holder.floatingHideRunnable?.let(holder.root::removeCallbacks)
+        holder.floatingHideRunnable = null
+    }
+
+    private fun scheduleFloatingAutoHide(holder: VH) {
+        cancelFloatingAutoHide(holder)
+        if (holder.seekBar.isPressed || holder.videoControlBar.visibility != View.VISIBLE) return
+        val hide = Runnable {
+            holder.floatingHideRunnable = null
+            if (!holder.seekBar.isPressed && holder.videoControlBar.visibility == View.VISIBLE) {
+                setFloatingControlsExpanded(holder, false)
+            }
+        }
+        holder.floatingHideRunnable = hide
+        holder.root.postDelayed(hide, FLOATING_AUTO_HIDE_MS)
+    }
+
+    private fun observeFloatingPanelTouch(holder: VH, event: MotionEvent) {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> cancelFloatingAutoHide(holder)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                holder.root.post { scheduleFloatingAutoHide(holder) }
+        }
+    }
+
+    private fun clearFloatingControls(holder: VH) {
+        cancelFloatingAutoHide(holder)
+        holder.floatingAnimationGeneration++
+        holder.floatingDragging = false
+        holder.root.parent?.requestDisallowInterceptTouchEvent(false)
+        holder.videoControlsButton.animate().cancel()
+        holder.videoControlsButton.setOnTouchListener(null)
+        holder.videoControlsButton.setOnClickListener(null)
+        holder.videoControlBar.setOnTouchListener(null)
+        listOf(holder.rewindButton, holder.playPauseButton, holder.forwardButton, holder.speedButton, holder.fullScreenButton)
+            .forEach { it.setOnTouchListener(null) }
+        holder.floatingLayoutListener?.let(holder.root::removeOnLayoutChangeListener)
+        holder.floatingLayoutListener = null
+        ViewCompat.setOnApplyWindowInsetsListener(holder.root, null)
+        holder.videoControlsButton.visibility = View.GONE
+        holder.videoControlBar.visibility = View.GONE
+        holder.fullScreenButton.visibility = View.GONE
+    }
+
     private fun hasSupportedVideoTrack(player: ExoPlayer): Boolean =
         hasPlayableVideoTrack(player.currentTracks.groups.flatMap { group ->
             (0 until group.length).map { index -> group.type to group.isTrackSupported(index) }
@@ -957,6 +1433,11 @@ class PageAdapter(
 
     private companion object {
         const val PAWCHIVE_FIRST_FRAME_TIMEOUT_MS = 15_000L
+        const val FLOATING_CONTROL_SIZE_DP = 48
+        const val FLOATING_PANEL_BUTTON_DP = 40
+        const val FLOATING_CONTROL_MARGIN_DP = 8
+        const val FLOATING_SNAP_DURATION_MS = 180L
+        const val FLOATING_AUTO_HIDE_MS = 5_000L
     }
 
     private fun stopControlUpdates(holder: VH) {
@@ -983,8 +1464,10 @@ class PageAdapter(
         activity.findViewById<View>(R.id.nextChapterPrompt)?.visibility = View.GONE
         controller.hide(WindowInsetsCompat.Type.systemBars())
         holder.fullScreen = true
-        holder.fullScreenButton.text = "EXIT FULL SCREEN"
-        holder.fullScreenButton.contentDescription = "Exit full screen video"
+        setFullscreenButtonState(holder, true)
+        holder.root.post {
+            if (holder.videoControlsButton.visibility == View.VISIBLE) restoreFloatingControlPosition(holder)
+        }
     }
 
     private fun exitFullScreen(holder: VH) {
@@ -999,8 +1482,10 @@ class PageAdapter(
             else controller.hide(WindowInsetsCompat.Type.systemBars())
         }
         holder.fullScreen = false
-        holder.fullScreenButton.text = "FULL SCREEN"
-        holder.fullScreenButton.contentDescription = "Enter full screen video"
+        setFullscreenButtonState(holder, false)
+        holder.root.post {
+            if (holder.videoControlsButton.visibility == View.VISIBLE) restoreFloatingControlPosition(holder)
+        }
     }
 
     private tailrec fun Context.findActivity(): Activity? = when (this) {
@@ -1031,6 +1516,7 @@ class PageAdapter(
         holder.video.setOnInfoListener(null)
         holder.mediaController.hide()
         stopControlUpdates(holder)
+        if (floatingVideoControls) clearFloatingControls(holder)
         holder.video.visibility = View.GONE
         holder.videoControlsButton.visibility = View.GONE
         holder.videoControlBar.visibility = View.GONE

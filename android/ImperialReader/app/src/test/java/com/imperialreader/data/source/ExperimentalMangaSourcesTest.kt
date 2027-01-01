@@ -20,9 +20,9 @@ class ExperimentalMangaSourcesTest {
         val page = ToonkotsuSource.parseCatalog(catalog, 1)
         assertEquals("https://toonkotsu.com/title/abc123-example", page.mangas.single().url)
         assertTrue(page.hasNextPage)
-        val chapters = ToonkotsuSource.parseChapters(JSONArray("""[{"id":10,"n":1,"label":"Chapter 1"},{"id":11,"n":2,"label":"Chapter 2"}]"""), page.mangas.single().url)
+        val chapters = ToonkotsuSource.parseChapters(JSONArray("""[{"id":10,"n":1,"label":"Chapter 1"},{"id":11,"n":2,"label":"Chapter 2"}]"""))
         assertEquals(listOf("Chapter 2", "Chapter 1"), chapters.map { it.name })
-        assertEquals("https://toonkotsu.com/title/abc123-example/11-chapter-2", chapters.first().url)
+        assertEquals("https://toonkotsu.com/chapter/11", chapters.first().url)
     }
 
     @Test(expected = IOException::class)

@@ -10,7 +10,9 @@ import com.imperialreader.data.source.SChapter
 import com.imperialreader.data.source.SManga
 import com.imperialreader.util.app
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.io.IOException
 
 data class BookMigrationResult(val manga: MangaEntity, val copiedChapters: Int, val unmatchedChapters: Int)
@@ -25,8 +27,14 @@ class BookMigrationManager(
             val source = sourceFor(target.sourceId)
                 ?.takeIf { it.isWebNovel }
                 ?: throw IOException("The destination is not a web-novel source")
-            val details = source.details(target)
-            val sourceChapters = source.chapters(details)
+            val (details, sourceChapters) = try {
+                withTimeout(SOURCE_TIMEOUT_MS) {
+                    val details = source.details(target)
+                    details to source.chapters(details)
+                }
+            } catch (e: TimeoutCancellationException) {
+                throw IOException("${source.name} timed out while loading the chapter list", e)
+            }
             if (sourceChapters.isEmpty()) {
                 throw IOException("${source.name} returned no chapters; migration was not started")
             }
@@ -66,14 +74,7 @@ class BookMigrationManager(
                     artist = details.artist ?: latest.artist,
                     description = details.description ?: latest.description,
                     genre = details.genre ?: latest.genre,
-                    coverUrl = details.coverUrl ?: latest.coverUrl,
-                    favorite = true,
-                    dateAdded = latest.dateAdded.takeIf { it > 0L }
-                        ?: from.dateAdded.takeIf { it > 0L }
-                        ?: System.currentTimeMillis(),
-                    categoryId = latest.categoryId.takeIf { it != 0L } ?: from.categoryId,
-                    initialized = true,
-                    lastUpdate = System.currentTimeMillis()
+                    coverUrl = details.coverUrl ?: latest.coverUrl
                 )
                 dao.update(updated)
                 updated
@@ -102,29 +103,56 @@ class BookMigrationManager(
             val oldProgress = oldChapters.filter { it.read || it.bookmark || it.lastPageRead > 0 }
             val copied = oldProgress.count { it.id in matches }
             val unmatched = oldProgress.size - copied
-            app.db.withTransaction {
-                for (chapter in changed) {
-                    val latestChapter = app.db.chapterDao().getById(chapter.id)
-                        ?: throw IllegalStateException("Destination chapter disappeared")
-                    app.db.chapterDao().update(latestChapter.copy(
-                        read = latestChapter.read || chapter.read,
-                        bookmark = latestChapter.bookmark || chapter.bookmark,
-                        lastPageRead = maxOf(latestChapter.lastPageRead, chapter.lastPageRead)
+            var pendingRecorded = false
+            try {
+                app.db.withTransaction {
+                    for (chapter in changed) {
+                        val latestChapter = app.db.chapterDao().getById(chapter.id)
+                            ?: throw IllegalStateException("Destination chapter disappeared")
+                        app.db.chapterDao().update(latestChapter.copy(
+                            read = latestChapter.read || chapter.read,
+                            bookmark = latestChapter.bookmark || chapter.bookmark,
+                            lastPageRead = maxOf(latestChapter.lastPageRead, chapter.lastPageRead)
+                        ))
+                    }
+                    for (oldHistory in app.db.historyDao().forManga(from.id)) {
+                        val historyChapter = matches[oldHistory.chapterId] ?: continue
+                        val existingHistory = app.db.historyDao().forChapter(historyChapter)
+                        if (existingHistory == null || oldHistory.lastRead > existingHistory.lastRead) {
+                            app.db.historyDao().upsert(
+                                HistoryEntity(id = existingHistory?.id ?: 0, chapterId = historyChapter, lastRead = oldHistory.lastRead)
+                            )
+                        }
+                    }
+                    if (from.favorite && from.id != ready.id) {
+                        if (!MigrationCleanup.recordPendingBeforeFavorite(app, from, ready.id)) {
+                            throw IOException("Could not save cleanup retry information")
+                        }
+                        pendingRecorded = true
+                    }
+                    val latest = dao.getById(ready.id)
+                        ?: throw IllegalStateException("Migrated book entry disappeared")
+                    dao.update(latest.copy(
+                        favorite = true,
+                        dateAdded = latest.dateAdded.takeIf { it > 0L }
+                            ?: from.dateAdded.takeIf { it > 0L }
+                            ?: System.currentTimeMillis(),
+                        categoryId = latest.categoryId.takeIf { it != 0L } ?: from.categoryId,
+                        initialized = true,
+                        lastUpdate = System.currentTimeMillis()
                     ))
-                }
-                for (oldHistory in app.db.historyDao().forManga(from.id)) {
-                    val historyChapter = matches[oldHistory.chapterId] ?: continue
-                    val existingHistory = app.db.historyDao().forChapter(historyChapter)
-                    if (existingHistory == null || oldHistory.lastRead > existingHistory.lastRead) {
-                        app.db.historyDao().upsert(
-                            HistoryEntity(id = existingHistory?.id ?: 0, chapterId = historyChapter, lastRead = oldHistory.lastRead)
-                        )
+                    if (!app.prefs.sp.contains("reader_mode_${ready.id}")) {
+                        app.prefs.setReaderModeFor(ready.id, app.prefs.readerModeFor(from.id))
                     }
                 }
-                if (!app.prefs.sp.contains("reader_mode_${ready.id}")) {
-                    app.prefs.setReaderModeFor(ready.id, app.prefs.readerModeFor(from.id))
-                }
+            } catch (e: Exception) {
+                if (pendingRecorded) MigrationCleanup.clearPendingAfterRolledBackFavorite(app, from.id)
+                throw e
             }
             BookMigrationResult(dao.getById(ready.id) ?: ready, copied, unmatched)
         }
+
+    private companion object {
+        const val SOURCE_TIMEOUT_MS = 90_000L
+    }
 }

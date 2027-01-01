@@ -7,6 +7,7 @@ import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.AutoCompleteTextView
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -44,7 +45,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -144,12 +150,93 @@ class MassMigrationActivity : com.imperialreader.ui.theme.ThemedAppCompatActivit
                 }
                 entries += QueueEntry(manga, kind, sources)
             }
-            if (entries.isEmpty()) {
+            val cleanup = MigrationCleanup(app)
+            val pending = cleanup.pendingMigrationSummaries()
+            val duplicates = cleanup.duplicatePairs()
+            if (entries.isEmpty() && pending.isEmpty() && duplicates.isEmpty()) {
                 finish()
                 return@launch
             }
             buildScreen()
+            showMigrationRecoveryNotice(pending, duplicates)
         }
+    }
+
+    private fun showMigrationRecoveryNotice(
+        pending: List<com.imperialreader.data.repo.PendingMigrationSummary>,
+        duplicates: List<com.imperialreader.data.repo.DuplicateMigrationPair>
+    ) {
+        if (pending.isEmpty() && duplicates.isEmpty()) return
+        val message = buildString {
+            if (pending.isNotEmpty()) {
+                append("Interrupted migrations need cleanup review:\n")
+                append(pending.joinToString("\n") { "${it.original} → ${it.destination}" })
+            }
+            if (duplicates.isNotEmpty()) {
+                if (isNotEmpty()) append("\n\n")
+                append("${duplicates.size} possible duplicate pair(s) were found. Select a pair to review and merge.")
+            }
+        }
+        if (duplicates.isEmpty()) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Migration recovery")
+                .setMessage(message)
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+        val labels = duplicates.map { "${it.original.title} ↔ ${it.duplicate.title}" }.toTypedArray()
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Migration recovery")
+            .setMessage(message)
+            .setItems(labels) { _, which -> confirmDuplicateMerge(duplicates[which]) }
+            .setNegativeButton("Not now", null)
+            .show()
+    }
+
+    private fun confirmDuplicateMerge(pair: com.imperialreader.data.repo.DuplicateMigrationPair) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Merge duplicate entries?")
+            .setMessage(
+                "Merge “${pair.original.title}” into “${pair.duplicate.title}”? " +
+                    "Reading progress, bookmarks, history, and category will be carried over. " +
+                    "The original is kept unless its progress transfer is verified."
+            )
+            .setPositiveButton("Continue") { _, _ ->
+                showMigrationDownloadChoice(this) { downloads ->
+                    lifecycleScope.launch {
+                        try {
+                            MigrationCleanup(app).mergeDuplicate(pair.original, pair.duplicate, downloads)
+                            Toast.makeText(this@MassMigrationActivity, "Duplicate entries merged", Toast.LENGTH_LONG).show()
+                            recreate()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: MigrationCleanupException) {
+                            showMigrationCleanupRetry(
+                                this@MassMigrationActivity,
+                                pair.original,
+                                e.destinationId,
+                                downloads,
+                                e.message ?: "Cleanup failed"
+                            ) { recreate() }
+                        } catch (e: IncompleteMigrationException) {
+                            MaterialAlertDialogBuilder(this@MassMigrationActivity)
+                                .setTitle("Merge needs review")
+                                .setMessage(e.message)
+                                .setPositiveButton("OK", null)
+                                .show()
+                        } catch (e: Exception) {
+                            Toast.makeText(
+                                this@MassMigrationActivity,
+                                "Could not merge entries: ${e.message}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun buildScreen() {
@@ -331,31 +418,40 @@ class MassMigrationActivity : com.imperialreader.ui.theme.ThemedAppCompatActivit
     private suspend fun autoMatch(entry: QueueEntry, sourceIds: List<String>): AutoResult {
         val scored = mutableListOf<AutoPick>()
         var failures = 0
-        for (sourceId in sourceIds) {
-            val candidates = try {
-                candidatesFor(entry, sourceId)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                failures++
-                continue
-            }
-            scored += withContext(Dispatchers.Default) {
-                candidates.map { candidate ->
-                    val author = when (candidate) {
-                        is Candidate.Manga -> candidate.manga.author
-                        is Candidate.Book -> candidate.item.author
+        val limit = Semaphore(app.prefs.globalSearchConcurrency)
+        val perSource = coroutineScope {
+            sourceIds.map { sourceId ->
+                async {
+                    limit.withPermit {
+                        val candidates = try {
+                            candidatesFor(entry, sourceId)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            return@withPermit null
+                        }
+                        withContext(Dispatchers.Default) {
+                            candidates.map { candidate ->
+                                val author = when (candidate) {
+                                    is Candidate.Manga -> candidate.manga.author
+                                    is Candidate.Book -> candidate.item.author
+                                }
+                                val artist = when (candidate) {
+                                    is Candidate.Manga -> candidate.manga.artist
+                                    is Candidate.Book -> candidate.item.artist
+                                }
+                                AutoPick(sourceId, candidate, MigrationMatcher.score(
+                                    entry.original.title, entry.original.author, entry.original.artist,
+                                    candidate.title, author, artist
+                                ))
+                            }
+                        }
                     }
-                    val artist = when (candidate) {
-                        is Candidate.Manga -> candidate.manga.artist
-                        is Candidate.Book -> candidate.item.artist
-                    }
-                    AutoPick(sourceId, candidate, MigrationMatcher.score(
-                        entry.original.title, entry.original.author, entry.original.artist,
-                        candidate.title, author, artist
-                    ))
                 }
-            }
+            }.awaitAll()
+        }
+        for (picks in perSource) {
+            if (picks == null) failures++ else scored += picks
         }
         val ranked = scored.sortedByDescending { it.score }
         val best = ranked.firstOrNull()
@@ -368,15 +464,22 @@ class MassMigrationActivity : com.imperialreader.ui.theme.ThemedAppCompatActivit
     }
 
     private suspend fun candidatesFor(entry: QueueEntry, sourceId: String): List<Candidate> {
-        return when (entry.kind) {
-            Kind.MANGA -> {
-                val source = app.sources.get(sourceId) ?: return emptyList()
-                searchSourceEntries(source, entry.original.title, 1).mangas.take(20).map { Candidate.Manga(source, it) }
+        return try {
+            withTimeout(app.prefs.globalSearchSourceDeadlineMs) {
+                when (entry.kind) {
+                    Kind.MANGA -> {
+                        val source = app.sources.get(sourceId) ?: return@withTimeout emptyList()
+                        searchSourceEntries(source, entry.original.title, 1).mangas.take(20)
+                            .map { Candidate.Manga(source, it) }
+                    }
+                    Kind.WEB_NOVEL, Kind.EPUB -> {
+                        val source = BookSources.get(sourceId) ?: return@withTimeout emptyList()
+                        source.search(entry.original.title, 1).take(20).map { Candidate.Book(it) }
+                    }
+                }
             }
-            Kind.WEB_NOVEL, Kind.EPUB -> {
-                val source = BookSources.get(sourceId) ?: return emptyList()
-                source.search(entry.original.title, 1).take(20).map { Candidate.Book(it) }
-            }
+        } catch (e: TimeoutCancellationException) {
+            throw java.io.IOException("Search timed out for $sourceId", e)
         }
     }
 
@@ -504,19 +607,24 @@ class MassMigrationActivity : com.imperialreader.ui.theme.ThemedAppCompatActivit
             entry.status = "Searching…"
             updateEntry(entry)
             try {
-                val candidates = when (entry.kind) {
-                    Kind.MANGA -> {
-                        val source = app.sources.get(sourceId)
-                            ?: throw IllegalStateException("Destination source is unavailable")
-                        searchSourceEntries(source, entry.original.title, 1).mangas.take(20)
-                            .map { Candidate.Manga(source, it) }
+                val candidates = try {
+                    withTimeout(app.prefs.globalSearchSourceDeadlineMs) {
+                        when (entry.kind) {
+                            Kind.MANGA -> {
+                                val source = app.sources.get(sourceId)
+                                    ?: throw IllegalStateException("Destination source is unavailable")
+                                searchSourceEntries(source, entry.original.title, 1).mangas.take(20)
+                                    .map { Candidate.Manga(source, it) }
+                            }
+                            Kind.WEB_NOVEL, Kind.EPUB -> {
+                                val source = BookSources.get(sourceId)
+                                    ?: throw IllegalStateException("Destination catalog is unavailable")
+                                source.search(entry.original.title, 1).take(20).map { Candidate.Book(it) }
+                            }
+                        }
                     }
-                    Kind.WEB_NOVEL, Kind.EPUB -> {
-                        val source = BookSources.get(sourceId)
-                            ?: throw IllegalStateException("Destination catalog is unavailable")
-                        val matches = source.search(entry.original.title, 1).take(20)
-                        matches.map { Candidate.Book(it) }
-                    }
+                } catch (e: TimeoutCancellationException) {
+                    throw java.io.IOException("Search timed out for $sourceId", e)
                 }
                 if (candidates.isEmpty()) {
                     entry.candidate = null
@@ -808,16 +916,18 @@ class MassMigrationActivity : com.imperialreader.ui.theme.ThemedAppCompatActivit
         val currentSource = app.sources.get(entry.original.source)
             ?: throw IllegalStateException("Current source is unavailable")
         val (currentChapters, destinationChapters) = coroutineScope {
-            val current = async { chapterLoader.load(currentSource, SManga(
-                url = entry.original.url,
-                title = entry.original.title,
-                thumbnailUrl = entry.original.coverUrl,
-                author = entry.original.author,
-                artist = entry.original.artist,
-                description = entry.original.description,
-                genre = entry.original.genre,
-                status = entry.original.status
-            )) }
+            val current = async {
+                chapterLoader.load(currentSource, SManga(
+                    url = entry.original.url,
+                    title = entry.original.title,
+                    thumbnailUrl = entry.original.coverUrl,
+                    author = entry.original.author,
+                    artist = entry.original.artist,
+                    description = entry.original.description,
+                    genre = entry.original.genre,
+                    status = entry.original.status
+                ))
+            }
             val destination = async { chapterLoader.load(candidate.source, candidate.manga) }
             current.await() to destination.await()
         }
@@ -881,9 +991,17 @@ class MassMigrationActivity : com.imperialreader.ui.theme.ThemedAppCompatActivit
             addView(content)
             isFillViewport = true
         }
+        val dialogContent = FrameLayout(this).apply {
+            addView(scroll, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                setMargins(dp(8), dp(4), dp(8), dp(4))
+            })
+        }
         MaterialAlertDialogBuilder(this)
             .setTitle("Chapter lists")
-            .setView(scroll, dp(8), dp(4), dp(8), dp(4))
+            .setView(dialogContent)
             .setPositiveButton("Close", null)
             .show()
     }

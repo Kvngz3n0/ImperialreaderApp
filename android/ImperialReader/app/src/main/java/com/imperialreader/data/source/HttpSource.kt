@@ -39,7 +39,7 @@ abstract class HttpSource : Source {
     protected open suspend fun getString(url: String, headers: Map<String, String> = emptyMap()): String =
         execute(Request.Builder().url(absoluteUrl(url)), headers)
 
-    protected suspend fun postString(
+    protected open suspend fun postString(
         url: String,
         form: Map<String, String> = emptyMap(),
         headers: Map<String, String> = emptyMap()

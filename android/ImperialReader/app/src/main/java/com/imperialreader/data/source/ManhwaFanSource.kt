@@ -9,6 +9,7 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.io.IOException
 import java.net.URI
+import java.time.Instant
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -123,19 +124,39 @@ class ManhwaFanSource : HttpSource() {
 
     override suspend fun getChapters(manga: SManga): List<SChapter> {
         val mangaUrl = manga.url.trimEnd('/') + "/"
-        // The series page lists chapters with JavaScript ("Loading chapters..."), but it carries the csrf token
-        // the ajax call needs and the Read First / Read Last links used by the last-resort fallback.
         val pageDoc = Jsoup.parse(getString(mangaUrl), mangaUrl)
         var chapters: List<SChapter> = parseChapters(pageDoc, mangaUrl)
-        val csrf = pageDoc.selectFirst("meta[name=csrf-token]")?.attr("content")?.takeIf { it.isNotBlank() }
-        val ajax = buildMap {
-            put("X-Requested-With", "XMLHttpRequest")
-            put("Referer", mangaUrl)
-            csrf?.let { put("X-CSRF-TOKEN", it) }
-        }
 
-        // 1) Madara ajax endpoint (with csrf token and cookies from the page request)
         if (chapters.isEmpty()) {
+            val apiError = try {
+                val firstPageUrl = chapterApiUrl(mangaUrl, 1)
+                val headers = mapOf(
+                    "Accept" to "application/json",
+                    "Referer" to mangaUrl,
+                    "X-Requested-With" to "XMLHttpRequest"
+                )
+                val firstPage = parseChapterApiPage(getString(firstPageUrl, headers), mangaUrl)
+                val apiChapters = firstPage.chapters.toMutableList()
+                for (page in 2..firstPage.lastPage) {
+                    apiChapters.addAll(parseChapterApiPage(getString(chapterApiUrl(mangaUrl, page), headers), mangaUrl).chapters)
+                }
+                return apiChapters
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: CloudflareException) {
+                throw e
+            } catch (e: Exception) {
+                e
+            }
+
+            // Retain compatibility with the older Madara endpoints if the current API is unavailable.
+            val csrf = pageDoc.selectFirst("meta[name=csrf-token]")?.attr("content")?.takeIf { it.isNotBlank() }
+            val ajax = buildMap {
+                put("X-Requested-With", "XMLHttpRequest")
+                put("Referer", mangaUrl)
+                csrf?.let { put("X-CSRF-TOKEN", it) }
+            }
+
             for (endpoint in listOf(mangaUrl + "ajax/chapters/", mangaUrl + "ajax/chapters")) {
                 try {
                     chapters = parseChapters(Jsoup.parse(postString(endpoint, headers = ajax), mangaUrl), mangaUrl)
@@ -147,12 +168,9 @@ class ManhwaFanSource : HttpSource() {
                 }
                 if (chapters.isNotEmpty()) break
             }
-        }
 
-        // 2) legacy admin-ajax with the numeric post id
-        if (chapters.isEmpty()) {
             val postId = postIdOf(pageDoc)
-            if (postId != null) {
+            if (chapters.isEmpty() && postId != null) {
                 try {
                     val html = postString(
                         "$baseUrl/wp-admin/admin-ajax.php",
@@ -167,9 +185,14 @@ class ManhwaFanSource : HttpSource() {
                 } catch (_: Exception) {
                 }
             }
+
+            if (chapters.isEmpty()) {
+                // If a valid API response contained no records, preserve that empty result rather than
+                // inventing entries from the first/last chapter links.
+                if (apiError !is HttpStatusException || apiError.code != 404) throw apiError
+            }
         }
 
-        // 3) last resort: the page always links "Read First" and "Read Last", chapter URLs are /chapter-<n>
         if (chapters.isEmpty()) chapters = synthesizeChapters(pageDoc, mangaUrl)
         if (chapters.isEmpty()) {
             throw IOException("ManhwaFan returned no chapter list for ${manga.title.ifBlank { manga.url }}")
@@ -178,10 +201,10 @@ class ManhwaFanSource : HttpSource() {
     }
 
     override suspend fun getPages(chapter: SChapter): List<String> {
-        val styled = if (chapter.url.contains("?")) chapter.url else chapter.url.trimEnd('/') + "/?style=list"
+        val styled = chapterPageUrl(chapter.url)
         var pages = parseChapterImages(Jsoup.parse(getString(styled), chapter.url))
         if (pages.isEmpty() && styled != chapter.url) {
-            pages = parseChapterImages(Jsoup.parse(getString(chapter.url), chapter.url))
+            pages = parseChapterImages(Jsoup.parse(getString(chapter.url.substringBefore('?').trimEnd('/')), chapter.url))
         }
         if (pages.isEmpty()) throw IOException("ManhwaFan returned no page images for this chapter")
         return pages
@@ -190,6 +213,69 @@ class ManhwaFanSource : HttpSource() {
     companion object {
         private val seriesPath = Regex("^/manga/([^/?#]+)/?$")
         private val chapterPath = Regex("^/manga/([^/?#]+)/(chapter[^/?#]*)/?$", RegexOption.IGNORE_CASE)
+
+        data class ChapterApiPage(
+            val chapters: List<SChapter>,
+            val currentPage: Int,
+            val lastPage: Int
+        )
+
+        fun chapterApiUrl(mangaUrl: String, page: Int): String {
+            val slug = seriesPath.matchEntire(pathOf(mangaUrl.trimEnd('/')))?.groupValues?.get(1)
+                ?: throw IOException("Invalid ManhwaFan series URL: $mangaUrl")
+            return URI(mangaUrl).resolve("/api/comics/$slug/chapters?page=$page&per_page=50&order=desc").toString()
+        }
+
+        fun chapterPageUrl(chapterUrl: String): String =
+            if (chapterUrl.contains("?")) chapterUrl else "${chapterUrl.trimEnd('/')}?style=list"
+
+        fun parseChapterApiPage(json: String, mangaUrl: String): ChapterApiPage {
+            val root = try {
+                org.json.JSONObject(json)
+            } catch (e: Exception) {
+                throw IOException("ManhwaFan returned invalid chapter JSON", e)
+            }
+            if (!root.optBoolean("success")) {
+                throw IOException(root.optString("message").ifBlank { "ManhwaFan chapter API reported failure" })
+            }
+            val data = root.optJSONObject("data")
+                ?: throw IOException("ManhwaFan chapter response is missing data")
+            val rows = data.optJSONArray("chapters")
+                ?: throw IOException("ManhwaFan chapter response is missing chapters")
+            val seriesSlug = seriesPath.matchEntire(pathOf(mangaUrl.trimEnd('/')))?.groupValues?.get(1)
+                ?: throw IOException("Invalid ManhwaFan series URL: $mangaUrl")
+            val baseUri = URI(mangaUrl)
+            val chapters = buildList {
+                for (index in 0 until rows.length()) {
+                    val row = rows.optJSONObject(index) ?: continue
+                    val chapterSlug = row.optString("chapter_slug").takeIf {
+                        it.isNotBlank() && it != "." && it != ".." &&
+                            '/' !in it && '\\' !in it
+                    } ?: continue
+                    val name = row.optString("chapter_name").trim().takeIf { it.isNotBlank() } ?: continue
+                    val path = "/manga/$seriesSlug/$chapterSlug"
+                    val number = row.opt("chapter_num")?.toString()?.toFloatOrNull()
+                        ?: chapterNumberFromPath(chapterSlug).takeIf { it >= 0f }
+                        ?: parseChapterNumber(name)
+                    add(
+                        SChapter(
+                            url = baseUri.resolve(path).toString(),
+                            name = name,
+                            dateUpload = parseDate(row.optString("updated_at")),
+                            chapterNumber = number
+                        )
+                    )
+                }
+            }
+            if (rows.length() > 0 && chapters.isEmpty()) {
+                throw IOException("ManhwaFan chapter response contained no valid chapter records")
+            }
+            return ChapterApiPage(
+                chapters = chapters,
+                currentPage = data.optInt("current_page", 1),
+                lastPage = data.optInt("last_page", 1).coerceAtLeast(1)
+            )
+        }
 
         private fun isSiteHost(url: String, baseUrl: String): Boolean {
             val h = runCatching { URI(url).host }.getOrNull()?.removePrefix("www.") ?: return false
@@ -388,6 +474,7 @@ class ManhwaFanSource : HttpSource() {
 
         private fun parseDate(text: String): Long {
             if (text.isBlank()) return 0L
+            runCatching { Instant.parse(text).toEpochMilli() }.getOrNull()?.let { return it }
             Regex("""(\d+)\s*(second|min|hour|day|week|month|year)""", RegexOption.IGNORE_CASE).find(text)?.let { rel ->
                 val n = rel.groupValues[1].toLong()
                 val unit = when (rel.groupValues[2].lowercase()) {

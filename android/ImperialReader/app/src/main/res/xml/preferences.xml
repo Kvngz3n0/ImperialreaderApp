@@ -90,6 +90,21 @@
             android:defaultValue="3"
             app:useSimpleSummaryProvider="true"
             app:iconSpaceReserved="false"/>
+        <ListPreference
+            android:key="library_layout"
+            android:title="Library layout"
+            android:summary="Show Library entries as a cover grid or as a list"
+            android:entries="@array/library_layout_names"
+            android:entryValues="@array/library_layout_values"
+            android:defaultValue="grid"
+            app:useSimpleSummaryProvider="true"
+            app:iconSpaceReserved="false"/>
+        <SwitchPreferenceCompat
+            android:key="per_category_refresh"
+            android:title="Per category refresh"
+            android:summary="Pull down to refresh only the category you are viewing. Scheduled library refresh is not affected."
+            android:defaultValue="false"
+            app:iconSpaceReserved="false"/>
         <SwitchPreferenceCompat
             android:key="badge_unread"
             android:title="Show unread badge"

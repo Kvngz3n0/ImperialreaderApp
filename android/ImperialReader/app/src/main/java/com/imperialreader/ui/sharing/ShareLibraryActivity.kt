@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.Editable
@@ -32,6 +33,7 @@ import com.imperialreader.R
 import com.imperialreader.data.sharing.DuplicatePolicy
 import com.imperialreader.data.sharing.LocalTransferClient
 import com.imperialreader.data.sharing.LocalTransferDescriptor
+import com.imperialreader.data.sharing.NearbyWifiTransfer
 import com.imperialreader.data.sharing.ShareArchive
 import com.imperialreader.data.sharing.ShareBundle
 import com.imperialreader.data.sharing.ImportedShareArchive
@@ -51,8 +53,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.coroutines.resume
 
 class ShareLibraryActivity : ThemedAppCompatActivity() {
     private var cameraPermissionRequested: Boolean
@@ -67,8 +71,10 @@ class ShareLibraryActivity : ThemedAppCompatActivity() {
     private lateinit var searchField: EditText
     private var entries: List<MangaEntity> = emptyList()
     private val selectedIds = linkedSetOf<Long>()
-    private var selectedCategory: String? = null
+    private val categoryFilter = linkedSetOf<Long>()
+    private var excludeCategories = false
     private var estimateJob: Job? = null
+    private var pendingLocalCode: String? = null
 
     private val importPackage = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) lifecycleScope.launch { receivePackage(uri) }
@@ -85,12 +91,23 @@ class ShareLibraryActivity : ThemedAppCompatActivity() {
             }
         }
 
+    private val requestNearbyPermission =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+            val code = pendingLocalCode
+            pendingLocalCode = null
+            if (result.values.all { it } && code != null) {
+                lifecycleScope.launch { receiveLocal(code) }
+            } else {
+                toast("Nearby Wi-Fi permission was denied. Allow it to join the sender's hotspot.")
+            }
+        }
+
     private val qrScan = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val intentResult = IntentIntegrator.parseActivityResult(result.resultCode, result.data)
         val contents = intentResult?.contents ?: return@registerForActivityResult
         lifecycleScope.launch {
             try {
-                if (contents.startsWith(LocalTransferDescriptor.CODE_PREFIX)) receiveLocal(contents)
+                if (LocalTransferDescriptor.isTransferCode(contents)) receiveLocal(contents)
                 else showImportPreview(SharePayloadCodec.decodeManualCodes(contents), emptyMap())
             } catch (e: CancellationException) {
                 throw e
@@ -154,7 +171,7 @@ class ShareLibraryActivity : ThemedAppCompatActivity() {
     private fun filteredEntries(): List<MangaEntity> {
         val query = searchField.text.toString().trim()
         return entries.filter { manga ->
-            (selectedCategory == null || manga.categoryId == selectedCategory!!.toLongOrNull()) &&
+            (categoryFilter.isEmpty() || (manga.categoryId in categoryFilter) != excludeCategories) &&
                 (query.isBlank() || manga.title.contains(query, ignoreCase = true) ||
                     manga.author.orEmpty().contains(query, ignoreCase = true) ||
                     manga.source.contains(query, ignoreCase = true))
@@ -215,15 +232,25 @@ class ShareLibraryActivity : ThemedAppCompatActivity() {
     private fun chooseCategory() {
         lifecycleScope.launch {
             val categories = app.db.categoryDao().getAll()
-            val names = arrayOf("All categories") + categories.map { it.name }
+            val ids = listOf(0L) + categories.map { it.id }
+            val names = (listOf("Uncategorized") + categories.map { it.name }).toTypedArray()
+            val checked = BooleanArray(ids.size) { ids[it] in categoryFilter }
+            fun apply(exclude: Boolean) {
+                categoryFilter.clear()
+                ids.forEachIndexed { i, id -> if (checked[i]) categoryFilter += id }
+                excludeCategories = exclude && categoryFilter.isNotEmpty()
+                renderEntries()
+            }
             MaterialAlertDialogBuilder(this@ShareLibraryActivity)
-                .setTitle("Filter by category")
-                .setSingleChoiceItems(names, categories.indexOfFirst { it.id.toString() == selectedCategory } + 1) { dialog, which ->
-                    selectedCategory = if (which == 0) null else categories[which - 1].id.toString()
-                    dialog.dismiss()
+                .setTitle("Filter by categories")
+                .setMultiChoiceItems(names, checked) { _, which, isChecked -> checked[which] = isChecked }
+                .setPositiveButton("Only selected") { _, _ -> apply(exclude = false) }
+                .setNeutralButton("Exclude selected") { _, _ -> apply(exclude = true) }
+                .setNegativeButton("Clear") { _, _ ->
+                    categoryFilter.clear()
+                    excludeCategories = false
                     renderEntries()
                 }
-                .setNegativeButton("Cancel", null)
                 .show()
         }
     }
@@ -453,7 +480,7 @@ class ShareLibraryActivity : ThemedAppCompatActivity() {
                         lifecycleScope.launch {
                             try {
                                 val code = input.text?.toString().orEmpty()
-                                if (code.startsWith(LocalTransferDescriptor.CODE_PREFIX)) receiveLocal(code)
+                                if (LocalTransferDescriptor.isTransferCode(code)) receiveLocal(code)
                                 else showImportPreview(SharePayloadCodec.decodeManualCodes(code), emptyMap())
                                 dialog.dismiss()
                             } catch (e: CancellationException) {
@@ -469,11 +496,31 @@ class ShareLibraryActivity : ThemedAppCompatActivity() {
 
     private suspend fun receiveLocal(code: String) {
         val descriptor = LocalTransferDescriptor.fromCode(code)
+        val joiningHotspot = descriptor.transport == LocalTransferDescriptor.TRANSPORT_HOTSPOT
+        if (joiningHotspot) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                toast("Joining a temporary hotspot requires Android 10 or newer. Use the same Wi-Fi network instead.")
+                return
+            }
+            val permissions = NearbyWifiTransfer.requiredPermissions()
+            if (permissions.any {
+                    ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+                }
+            ) {
+                pendingLocalCode = code
+                requestNearbyPermission.launch(permissions)
+                return
+            }
+            if (!confirmHotspotJoin()) return
+        }
         val output = File(cacheDir, "share/incoming-${System.currentTimeMillis()}.irshare")
         val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
         val dialog = MaterialAlertDialogBuilder(this)
             .setTitle("Receiving library")
-            .setMessage("Connecting to sender…")
+            .setMessage(
+                if (joiningHotspot) "Joining the sender's temporary hotspot. Internet may be unavailable until the transfer ends…"
+                else "Connecting to sender…"
+            )
             .setView(progress)
             .setNegativeButton("Cancel", null)
             .create()
@@ -482,7 +529,9 @@ class ShareLibraryActivity : ThemedAppCompatActivity() {
         dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
             job?.cancel()
         }
+        var binding: AutoCloseable? = null
         try {
+            if (joiningHotspot) binding = NearbyWifiTransfer.joinHotspot(this, descriptor)
             LocalTransferClient.receive(descriptor, output) { received, total ->
                 runOnUiThread {
                     progress.max = 100
@@ -498,10 +547,33 @@ class ShareLibraryActivity : ThemedAppCompatActivity() {
             output.delete()
             toast("Transfer failed: ${e.message}")
         } finally {
+            binding?.close()
             dialog.dismiss()
             output.delete()
         }
     }
+
+    private suspend fun confirmHotspotJoin(): Boolean =
+        suspendCancellableCoroutine { continuation ->
+            val dialog = MaterialAlertDialogBuilder(this)
+                .setTitle("Join sender's temporary hotspot?")
+                .setMessage(
+                    "Android will connect to the sender's temporary Wi-Fi network for this transfer. " +
+                        "Your internet connection may be unavailable until the transfer ends or is cancelled."
+                )
+                .setPositiveButton("Continue") { _, _ ->
+                    if (continuation.isActive) continuation.resume(true)
+                }
+                .setNegativeButton("Cancel") { _, _ ->
+                    if (continuation.isActive) continuation.resume(false)
+                }
+                .setOnCancelListener {
+                    if (continuation.isActive) continuation.resume(false)
+                }
+                .create()
+            continuation.invokeOnCancellation { dialog.dismiss() }
+            dialog.show()
+        }
 
     private suspend fun receivePackage(uri: Uri) {
         val file = File(cacheDir, "share/import-${System.currentTimeMillis()}.irshare")

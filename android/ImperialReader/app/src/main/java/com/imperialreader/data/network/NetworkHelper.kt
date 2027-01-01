@@ -40,6 +40,7 @@ class NetworkHelper(@Suppress("UNUSED_PARAMETER") context: Context) {
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
+        .callTimeout(2, TimeUnit.MINUTES)
         .addInterceptor(PhiliaScansImageInterceptor())
         .addInterceptor { chain ->
             val req = chain.request()

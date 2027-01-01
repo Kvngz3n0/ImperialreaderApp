@@ -292,6 +292,7 @@ class MangaRepository(private val ctx: Context) {
 
     /** Refreshes every online library entry while limiting source requests across nested sources. */
     suspend fun updateLibrary(
+        categoryId: Long? = null,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
         onFailure: (manga: MangaEntity, error: Exception) -> Unit = { manga, error ->
             Log.w(TAG, "Could not update '${manga.title}'", error)
@@ -299,7 +300,7 @@ class MangaRepository(private val ctx: Context) {
     ): Int = automaticRefreshMutex.withLock {
         coroutineScope {
             val totalStartedAt = System.nanoTime()
-            val favorites = db.mangaDao().getFavorites().filter { it.source != LOCAL_SOURCE_ID }
+            val favorites = libraryRefreshTargets(db.mangaDao().getFavorites(), categoryId)
             val sem = Semaphore(LibraryRefreshConcurrencyController.MAX_CONCURRENT_SOURCE_OPERATIONS)
             val done = AtomicInteger(0)
             val refreshStartedAt = System.nanoTime()
@@ -318,6 +319,7 @@ class MangaRepository(private val ctx: Context) {
                         newChapters
                     }
                 }
+
             }.awaitAll().sum()
             Log.d(
                 TAG,
@@ -326,7 +328,7 @@ class MangaRepository(private val ctx: Context) {
                     "(${done.get()}/${favorites.size} entries, $newChapters new chapters)"
             )
             val scanStartedAt = System.nanoTime()
-            val scannedLocalEntries = LocalScanner(ctx).scan()
+            val scannedLocalEntries = if (categoryId == null) LocalScanner(ctx).scan() else 0
             Log.d(
                 TAG,
                 "Local scan completed in ${TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - scanStartedAt)}ms " +
@@ -367,4 +369,11 @@ class MangaRepository(private val ctx: Context) {
     private companion object {
         const val TAG = "MangaRepository"
     }
+}
+
+internal fun libraryRefreshTargets(
+    favorites: List<MangaEntity>,
+    categoryId: Long?
+): List<MangaEntity> = favorites.filter {
+    it.source != LOCAL_SOURCE_ID && (categoryId == null || it.categoryId == categoryId)
 }

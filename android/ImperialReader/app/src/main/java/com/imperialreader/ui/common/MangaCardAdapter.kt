@@ -36,6 +36,10 @@ class MangaCardAdapter(
     private val onLongClick: ((CardItem) -> Unit)? = null
 ) : ListAdapter<CardItem, MangaCardAdapter.VH>(Diff) {
 
+    var listMode: Boolean = false
+
+    override fun getItemViewType(position: Int): Int = if (listMode) 1 else 0
+
     class VH(view: View) : RecyclerView.ViewHolder(view) {
         val cover: ImageView = view.findViewById(R.id.cover)
         val title: TextView = view.findViewById(R.id.title)
@@ -46,8 +50,9 @@ class MangaCardAdapter(
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
-        val v = LayoutInflater.from(parent.context).inflate(R.layout.item_manga_card, parent, false)
-        if (fixedWidthDp != null) {
+        val v = LayoutInflater.from(parent.context)
+            .inflate(if (viewType == 1) R.layout.item_manga_list else R.layout.item_manga_card, parent, false)
+        if (fixedWidthDp != null && viewType != 1) {
             val lp = v.layoutParams
             lp.width = parent.context.dp(fixedWidthDp)
             v.layoutParams = lp

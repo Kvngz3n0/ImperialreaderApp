@@ -80,7 +80,7 @@ class SourceManager(private val context: Context) {
         WordPressSource("TritiniaScans", "https://tritinia.org"),
         WordPressSource("VortexScans", "https://vortexscans.org"),
         // 18+ (hidden until enabled in Settings)
-        WordPressSource("ManhuaUS", "https://manhuaus.com", nsfw = true)
+        ManhuaUsSource()
     )
 
     private fun custom(): List<Source> =

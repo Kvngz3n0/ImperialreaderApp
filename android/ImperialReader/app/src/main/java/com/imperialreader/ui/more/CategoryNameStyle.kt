@@ -154,8 +154,13 @@ internal fun TextView.applyCategoryNameStyle(category: CategoryEntity) {
     typeface = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
         Typeface.create(baseTypeface, category.nameWeight, category.nameItalic)
     } else {
-        val style = (if (category.nameWeight >= 600) Typeface.BOLD else Typeface.NORMAL) or
-            (if (category.nameItalic) Typeface.ITALIC else 0)
+        val bold = category.nameWeight >= 600
+        val style = when {
+            bold && category.nameItalic -> Typeface.BOLD_ITALIC
+            bold -> Typeface.BOLD
+            category.nameItalic -> Typeface.ITALIC
+            else -> Typeface.NORMAL
+        }
         Typeface.create(baseTypeface, style)
     }
 }
