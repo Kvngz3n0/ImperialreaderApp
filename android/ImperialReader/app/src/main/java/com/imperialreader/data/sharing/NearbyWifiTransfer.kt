@@ -164,13 +164,7 @@ object NearbyWifiTransfer {
             withTimeout(HOTSPOT_ADDRESS_TIMEOUT_MS) {
                 while (true) {
                     val addresses = privateIpv4Addresses()
-                    if (addresses.size == 1) return@withTimeout addresses.single()
-                    if (addresses.size > 1) {
-                        throw IOException(
-                            "Could not identify the temporary hotspot address while another private network is active. " +
-                                "Disconnect from other Wi-Fi networks and retry."
-                        )
-                    }
+                    selectHotspotAddress(addresses)?.let { return@withTimeout it }
                     delay(150)
                 }
                 @Suppress("UNREACHABLE_CODE")
@@ -179,6 +173,15 @@ object NearbyWifiTransfer {
         } catch (e: TimeoutCancellationException) {
             throw IOException("Android started the hotspot but did not expose its local address", e)
         }
+    }
+
+    internal fun selectHotspotAddress(addresses: List<String>): String? {
+        val unique = addresses.distinct()
+        return listOf("192.168.43.", "192.168.49.", "192.168.137.")
+            .asSequence()
+            .flatMap { prefix -> unique.asSequence().filter { it.startsWith(prefix) } }
+            .firstOrNull()
+            ?: unique.singleOrNull()
     }
 
     private fun privateIpv4Addresses(): List<String> {

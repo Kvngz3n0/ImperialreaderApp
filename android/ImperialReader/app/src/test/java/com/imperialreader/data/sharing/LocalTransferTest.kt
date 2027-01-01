@@ -32,6 +32,21 @@ import javax.crypto.spec.SecretKeySpec
 
 class LocalTransferTest {
     @Test
+    fun hotspotAddressPrefersAndroidHotspotSubnet() {
+        assertEquals(
+            "192.168.43.1",
+            NearbyWifiTransfer.selectHotspotAddress(
+                listOf("10.0.0.5", "192.168.49.1", "192.168.43.1")
+            )
+        )
+        assertEquals(
+            "192.168.49.1",
+            NearbyWifiTransfer.selectHotspotAddress(listOf("10.0.0.5", "192.168.49.1"))
+        )
+        assertTrue(NearbyWifiTransfer.selectHotspotAddress(emptyList()) == null)
+    }
+
+    @Test
     fun transfersFileAbovePreviousMediaLimitWithChecksumIntegrity() = runBlocking {
         val directory = createTempDir(prefix = "local-transfer-large-test")
         val source = File(directory, "large.bin")
