@@ -1,6 +1,7 @@
 package com.imperialreader.data.source
 
 import com.imperialreader.data.network.CloudflareException
+import java.net.URI
 
 /**
  * A site whose engine we don't know in advance. On first use it looks at the home page and picks the
@@ -47,6 +48,14 @@ class WordPressSource(
     override suspend fun getLatest(page: Int) = engine().getLatest(page)
     override suspend fun search(query: String, page: Int) = engine().search(query, page)
     override suspend fun getMangaDetails(manga: SManga) = engine().getMangaDetails(manga)
-    override suspend fun getChapters(manga: SManga) = engine().getChapters(manga)
+    override suspend fun getChapters(manga: SManga): List<SChapter> {
+        val host = runCatching { URI(baseUrl).host?.removePrefix("www.") }.getOrNull()
+        return if (host == "vortexscans.org") {
+            // The page exposes only its latest 25 chapters as links; its serialized payload has the full list.
+            VortexScansChapterParser.parse(getString(manga.url), manga.url)
+        } else {
+            engine().getChapters(manga)
+        }
+    }
     override suspend fun getPages(chapter: SChapter) = engine().getPages(chapter)
 }

@@ -1,0 +1,153 @@
+package com.imperialreader.data.source
+
+import org.jsoup.Jsoup
+import java.io.IOException
+import java.net.URI
+import java.time.Instant
+
+internal object VortexScansChapterParser {
+    private val chapterRecordStart = Regex("""\${'$'}R\[\d+]=\{""")
+    private val stringProperty = Regex("([A-Za-z][A-Za-z0-9]*):\"((?:\\\\.|[^\"\\\\])*)\"")
+    private val numberProperty = Regex("""number:(-?\d+(?:\.\d+)?)""")
+
+    fun parse(html: String, mangaUrl: String): List<SChapter> {
+        val document = Jsoup.parse(html, mangaUrl)
+        val script = document.select("script")
+            .firstOrNull { it.data().contains("initialChapters:") }
+            ?.data()
+            ?: throw IOException("VortexScans did not include its chapter data")
+        val start = script.indexOf("initialChapters:")
+        val arrayStart = script.indexOf("]=[", start)
+        if (arrayStart < 0) throw IOException("VortexScans returned an invalid chapter list")
+        val contentStart = arrayStart + 2
+        val contentEnd = findArrayEnd(script, contentStart)
+            ?: throw IOException("VortexScans returned an incomplete chapter list")
+        val contents = script.substring(contentStart + 1, contentEnd)
+        val chapters = chapterRecords(contents).mapNotNull { record ->
+            val fields = stringProperty.findAll(record)
+                .associate { it.groupValues[1] to decodeJsString(it.groupValues[2]) }
+            val slug = fields["slug"]?.takeIf { it.matches(Regex("""[A-Za-z0-9._-]+""")) }
+                ?: return@mapNotNull null
+            val numberText = numberProperty.find(record)?.groupValues?.get(1)
+            val chapterNumber = numberText?.toFloatOrNull() ?: -1f
+            val displayNumber = chapterNumber.takeIf { it >= 0f }?.let {
+                if (it % 1f == 0f) it.toInt().toString() else it.toString()
+            } ?: slug.substringAfterLast('-')
+            val title = fields["title"].orEmpty().trim()
+            val name = when {
+                title.isBlank() -> "Chapter $displayNumber"
+                Regex("""(?i)\b(?:chapter|ch\.?)\s*${Regex.escape(displayNumber)}\b""").containsMatchIn(title) -> title
+                else -> "Chapter $displayNumber: $title"
+            }
+            val chapterPath = "${URI(mangaUrl).path.trimEnd('/')}/$slug"
+            val url = URI(mangaUrl).resolve(chapterPath).toString()
+            val dateUpload = sequenceOf(fields["updatedAt"], fields["createdAt"])
+                .filterNotNull()
+                .mapNotNull { value -> runCatching { Instant.parse(value).toEpochMilli() }.getOrNull() }
+                .firstOrNull() ?: 0L
+            SChapter(url, name, dateUpload, chapterNumber)
+        }.distinctBy { it.url }.toList()
+
+        if (chapters.isEmpty()) throw IOException("VortexScans returned no readable chapters")
+        val expected = Regex("""totalChapterCount:(\d+)""")
+            .find(script.substring(contentEnd))
+            ?.groupValues?.get(1)?.toIntOrNull()
+        if (expected != null && chapters.size < expected) {
+            throw IOException("VortexScans returned ${chapters.size} of $expected chapters")
+        }
+        return chapters.sortedWith(
+            compareByDescending<SChapter> { it.chapterNumber >= 0f }
+                .thenByDescending { it.chapterNumber }
+        )
+    }
+
+    private fun findArrayEnd(source: String, openingBracket: Int): Int? {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (index in openingBracket until source.length) {
+            val char = source[index]
+            if (inString) {
+                when {
+                    escaped -> escaped = false
+                    char == '\\' -> escaped = true
+                    char == '"' -> inString = false
+                }
+                continue
+            }
+            when (char) {
+                '"' -> inString = true
+                '[' -> depth++
+                ']' -> {
+                    depth--
+                    if (depth == 0) return index
+                }
+            }
+        }
+        return null
+    }
+
+    private fun chapterRecords(source: String): Sequence<String> = sequence {
+        for (match in chapterRecordStart.findAll(source)) {
+            val openingBrace = match.range.last
+            val closingBrace = findObjectEnd(source, openingBrace) ?: continue
+            yield(source.substring(openingBrace + 1, closingBrace))
+        }
+    }
+
+    private fun findObjectEnd(source: String, openingBrace: Int): Int? {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (index in openingBrace until source.length) {
+            val char = source[index]
+            if (inString) {
+                when {
+                    escaped -> escaped = false
+                    char == '\\' -> escaped = true
+                    char == '"' -> inString = false
+                }
+                continue
+            }
+            when (char) {
+                '"' -> inString = true
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) return index
+                }
+            }
+        }
+        return null
+    }
+
+    private fun decodeJsString(value: String): String = buildString(value.length) {
+        var index = 0
+        while (index < value.length) {
+            val char = value[index++]
+            if (char != '\\' || index == value.length) {
+                append(char)
+                continue
+            }
+            when (val escaped = value[index++]) {
+                'n' -> append('\n')
+                'r' -> append('\r')
+                't' -> append('\t')
+                'b' -> append('\b')
+                'f' -> append('\u000c')
+                '\\', '"', '/' -> append(escaped)
+                'x' -> {
+                    val hex = value.substring(index, (index + 2).coerceAtMost(value.length))
+                    append(hex.toIntOrNull(16)?.toChar() ?: "x$hex")
+                    index = (index + 2).coerceAtMost(value.length)
+                }
+                'u' -> {
+                    val hex = value.substring(index, (index + 4).coerceAtMost(value.length))
+                    append(hex.toIntOrNull(16)?.toChar() ?: "u$hex")
+                    index = (index + 4).coerceAtMost(value.length)
+                }
+                else -> append(escaped)
+            }
+        }
+    }
+}
