@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://kvngz3n0.github.io/ImperialreaderApp/sitemap.xml
